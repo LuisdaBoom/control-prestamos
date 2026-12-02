@@ -89,10 +89,11 @@ const cerrarSesion = () => {
   rutas = [];
   prestamos = [];
   renderizar();
+  setEstadoConexion("Sesión cerrada. Inicia sesión para continuar.", "local");
   mostrarPantallaAuth(true);
 };
 
-const apiRequest = async (path, options = {}) => {
+const apiRequest = async (path, options = {}, { limpiarEn401 = true } = {}) => {
   const headers = {
     "Content-Type": "application/json",
     ...(options.headers || {}),
@@ -107,7 +108,7 @@ const apiRequest = async (path, options = {}) => {
   });
 
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) {
+  if (res.status === 401 && limpiarEn401) {
     guardarSesion("", null);
     mostrarPantallaAuth(true);
   }
@@ -118,10 +119,9 @@ const apiRequest = async (path, options = {}) => {
 };
 
 // ==========================================
-// 3. INTERFAZ DE AUTH Y RUTAS (INYECCIÓN LIMPIA)
+// 3. INTERFAZ DE AUTH Y RUTAS
 // ==========================================
 const montarControlesAuthYRutas = () => {
-  // 1) Pantalla de Login / Registro superpuesta cuando no hay sesión
   if (!document.getElementById("authOverlay")) {
     const overlay = document.createElement("div");
     overlay.id = "authOverlay";
@@ -191,7 +191,9 @@ const montarControlesAuthYRutas = () => {
     document.getElementById("formAuth").addEventListener("submit", async (e) => {
       e.preventDefault();
       const errEl = document.getElementById("authError");
+      const btnSubmit = document.getElementById("btnSubmitAuth");
       errEl.classList.add("hidden");
+      btnSubmit.disabled = true;
 
       const email = document.getElementById("authEmail").value.trim();
       const password = document.getElementById("authPassword").value;
@@ -203,22 +205,25 @@ const montarControlesAuthYRutas = () => {
         const res = await apiRequest(endpoint, {
           method: "POST",
           body: JSON.stringify(body),
-        });
+        }, { limpiarEn401: false });
+
+        if (!res.token || !res.usuario) {
+          throw new Error("El servidor no devolvió un token válido.");
+        }
+
         guardarSesion(res.token, res.usuario);
         mostrarPantallaAuth(false);
         await cargarDatos();
       } catch (err) {
-        errEl.textContent = err.message;
+        errEl.textContent = err.message || "No se pudo completar la autenticación.";
         errEl.classList.remove("hidden");
+      } finally {
+        btnSubmit.disabled = false;
       }
     });
   }
 
-  // 2) Barra de usuario + selector y botón de Rutas encima de la tabla/filtros
   if (!document.getElementById("barraRutasUsuario")) {
-    const buscador = document.getElementById("buscador");
-    const contenedorPadre = buscador ? buscador.closest("div.flex, div.grid, section") || buscador.parentElement : null;
-
     const barra = document.createElement("div");
     barra.id = "barraRutasUsuario";
     barra.className =
@@ -226,7 +231,7 @@ const montarControlesAuthYRutas = () => {
     barra.innerHTML = `
       <div class="flex flex-wrap items-center gap-2">
         <span id="badgeUsuario" class="text-xs font-semibold bg-blue-600/20 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-lg">
-          Sesión activa
+          Sin sesión
         </span>
         <label for="filtroRuta" class="text-xs text-slate-300 ml-1">Ruta:</label>
         <select id="filtroRuta" class="bg-slate-800 text-white border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none">
@@ -241,11 +246,10 @@ const montarControlesAuthYRutas = () => {
       </button>
     `;
 
-    if (contenedorPadre && contenedorPadre.parentElement) {
-      contenedorPadre.parentElement.insertBefore(barra, contenedorPadre);
-    } else {
-      document.body.prepend(barra);
-    }
+    const tabla = document.getElementById("tablaPrestamos")?.closest("table")?.parentElement;
+    const buscador = document.getElementById("buscador")?.closest("div");
+    const destino = buscador?.parentElement || tabla?.parentElement || document.body;
+    destino.prepend(barra);
 
     document.getElementById("filtroRuta").addEventListener("change", async (e) => {
       rutaSeleccionada = e.target.value;
@@ -261,7 +265,6 @@ const montarControlesAuthYRutas = () => {
     document.getElementById("btnCerrarSesion").addEventListener("click", cerrarSesion);
   }
 
-  // 3) Modal de gestión de rutas
   if (!document.getElementById("modalRutas")) {
     const modal = document.createElement("div");
     modal.id = "modalRutas";
@@ -328,7 +331,6 @@ const montarControlesAuthYRutas = () => {
     });
   }
 
-  // 4) Selector de ruta dentro del formulario de Nuevo Préstamo
   const formPrestamo = document.getElementById("formNuevoPrestamo");
   if (formPrestamo && !document.getElementById("rutaPrestamoSelect")) {
     const divRuta = document.createElement("div");
@@ -336,12 +338,7 @@ const montarControlesAuthYRutas = () => {
       <label class="block text-xs font-semibold text-slate-700 mb-1">Ruta de cobro</label>
       <select id="rutaPrestamoSelect" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white"></select>
     `;
-    const btnSubmit = formPrestamo.querySelector("button[type='submit']");
-    if (btnSubmit) {
-      formPrestamo.insertBefore(divRuta, btnSubmit);
-    } else {
-      formPrestamo.appendChild(divRuta);
-    }
+    formPrestamo.appendChild(divRuta);
   }
 };
 
@@ -414,7 +411,7 @@ const renderizarModalRutas = () => {
 };
 
 // ==========================================
-// 4. CARGA Y GUARDADO DE DATOS (CLOUDFLARE D1 / LOCAL)
+// 4. CARGA Y GUARDADO DE DATOS
 // ==========================================
 const guardarLocal = () => {
   localStorage.setItem(LOCAL_PRESTAMOS_KEY, JSON.stringify(prestamos));
@@ -429,7 +426,7 @@ const cargarRutas = async () => {
 
 const cargarPrestamos = async () => {
   if (!usaNube || !authToken) {
-    prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
+    prestamos = [];
     return;
   }
   const query = rutaSeleccionada && rutaSeleccionada !== "TODAS" ? `?ruta_id=${encodeURIComponent(rutaSeleccionada)}` : "";
@@ -449,6 +446,7 @@ const cargarDatos = async () => {
   }
 
   if (!authToken) {
+    prestamos = [];
     setEstadoConexion("Inicia sesión para sincronizar con Cloudflare D1", "local");
     mostrarPantallaAuth(true);
     renderizar();
@@ -466,8 +464,7 @@ const cargarDatos = async () => {
     setEstadoConexion("Conectado a Cloudflare D1 (Multiusuario)", "online");
   } catch (err) {
     console.error(err);
-    setEstadoConexion("Sin conexión a la nube (modo local): " + err.message, "error");
-    prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
+    setEstadoConexion("Sesión expirada o error de conexión: " + err.message, "error");
   }
 
   renderizar();
@@ -516,20 +513,21 @@ const guardarTasas = () => {
 };
 
 const actualizarVistaPrevia = () => {
-  const monto = parseFloat(document.getElementById("montoPrestamo").value) || 0;
-  const tasa = parseFloat(document.getElementById("tasaInteres").value) || 0;
-  document.getElementById("vistaPreviaInteres").textContent = formatoCOP(monto * (tasa / 100));
+  const monto = parseFloat(document.getElementById("montoPrestamo")?.value) || 0;
+  const tasa = parseFloat(document.getElementById("tasaInteres")?.value) || 0;
+  const el = document.getElementById("vistaPreviaInteres");
+  if (el) el.textContent = formatoCOP(monto * (tasa / 100));
 };
 
 // ==========================================
 // 6. PAGOS / ABONOS
 // ==========================================
 const autocompletarMontoPago = () => {
-  const id = document.getElementById("pagoPrestamoId").value;
+  const id = document.getElementById("pagoPrestamoId")?.value;
   const p = prestamos.find((item) => String(item.id) === String(id));
   if (!p) return;
 
-  const tipo = document.getElementById("tipoPago").value;
+  const tipo = document.getElementById("tipoPago")?.value;
   const saldo = Number(p.saldo_capital || 0);
   const tasa = Number(p.tasa_mensual || 0);
   const interesActual = Math.round(saldo * (tasa / 100));
@@ -537,6 +535,8 @@ const autocompletarMontoPago = () => {
   const inputInteres = document.getElementById("montoPagoInteres");
   const inputCapital = document.getElementById("montoPagoCapital");
   const inputNuevaFecha = document.getElementById("nuevaFechaCobro");
+
+  if (!inputInteres || !inputCapital || !inputNuevaFecha) return;
 
   if (tipo === "INTERES") {
     inputInteres.value = interesActual;
@@ -567,8 +567,8 @@ const obtenerNombreRuta = (rutaId) => {
 };
 
 const renderizar = () => {
-  const texto = (document.getElementById("buscador").value || "").toLowerCase().trim();
-  const filtro = document.getElementById("filtroEstado").value;
+  const texto = (document.getElementById("buscador")?.value || "").toLowerCase().trim();
+  const filtro = document.getElementById("filtroEstado")?.value || "TODOS";
   const hoy = hoyISO();
 
   let capitalCalle = 0;
@@ -596,10 +596,14 @@ const renderizar = () => {
     }
   });
 
-  document.getElementById("kpiCapitalCalle").textContent = formatoCOP(capitalCalle);
-  document.getElementById("kpiInteresMensual").textContent = formatoCOP(interesMensualTotal);
-  document.getElementById("kpiInteresCobrado").textContent = formatoCOP(interesCobradoTotal);
-  document.getElementById("kpiConteo").textContent = `${activosCount} / ${vencidosCount}`;
+  const elCap = document.getElementById("kpiCapitalCalle");
+  const elIntMes = document.getElementById("kpiInteresMensual");
+  const elIntCob = document.getElementById("kpiInteresCobrado");
+  const elCont = document.getElementById("kpiConteo");
+  if (elCap) elCap.textContent = formatoCOP(capitalCalle);
+  if (elIntMes) elIntMes.textContent = formatoCOP(interesMensualTotal);
+  if (elIntCob) elIntCob.textContent = formatoCOP(interesCobradoTotal);
+  if (elCont) elCont.textContent = `${activosCount} / ${vencidosCount}`;
 
   const filtrados = prestamos.filter((p) => {
     const estadoUpper = String(p.estado || "").toUpperCase();
@@ -620,14 +624,15 @@ const renderizar = () => {
 
   const tbody = document.getElementById("tablaPrestamos");
   const sinRegistros = document.getElementById("sinRegistros");
+  if (!tbody) return;
 
   if (filtrados.length === 0) {
     tbody.innerHTML = "";
-    sinRegistros.classList.remove("hidden");
+    if (sinRegistros) sinRegistros.classList.remove("hidden");
     return;
   }
 
-  sinRegistros.classList.add("hidden");
+  if (sinRegistros) sinRegistros.classList.add("hidden");
   tbody.innerHTML = filtrados
     .map((p) => {
       const inicial = Number(p.monto_inicial || 0);
@@ -686,9 +691,9 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", () => cerrarModal(btn.getAttribute("data-close")));
   });
 
-  document.getElementById("btnRefrescar").addEventListener("click", cargarDatos);
+  document.getElementById("btnRefrescar")?.addEventListener("click", cargarDatos);
 
-  document.getElementById("btnNuevoPrestamo").addEventListener("click", () => {
+  document.getElementById("btnNuevoPrestamo")?.addEventListener("click", () => {
     if (usaNube && !authToken) {
       mostrarPantallaAuth(true);
       return;
@@ -703,15 +708,14 @@ document.addEventListener("DOMContentLoaded", () => {
     abrirModal("modalNuevoPrestamo");
   });
 
-  document.getElementById("fechaPrestamo").addEventListener("change", (e) => {
+  document.getElementById("fechaPrestamo")?.addEventListener("change", (e) => {
     document.getElementById("fechaProximoCobro").value = sumarUnMes(e.target.value);
   });
 
-  document.getElementById("montoPrestamo").addEventListener("input", actualizarVistaPrevia);
-  document.getElementById("tasaInteres").addEventListener("change", actualizarVistaPrevia);
+  document.getElementById("montoPrestamo")?.addEventListener("input", actualizarVistaPrevia);
+  document.getElementById("tasaInteres")?.addEventListener("change", actualizarVistaPrevia);
 
-  // Guardar nuevo préstamo
-  document.getElementById("formNuevoPrestamo").addEventListener("submit", async (e) => {
+  document.getElementById("formNuevoPrestamo")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const monto = parseFloat(document.getElementById("montoPrestamo").value);
     const tasa = parseFloat(document.getElementById("tasaInteres").value);
@@ -787,14 +791,13 @@ document.addEventListener("DOMContentLoaded", () => {
     cerrarModal("modalNuevoPrestamo");
   });
 
-  // Tasas
-  document.getElementById("btnAbrirTasas").addEventListener("click", () => {
+  document.getElementById("btnAbrirTasas")?.addEventListener("click", () => {
     document.getElementById("nuevaTasaInput").value = "";
     renderizarListaTasasUI();
     abrirModal("modalTasas");
   });
 
-  document.getElementById("formAgregarTasa").addEventListener("submit", (e) => {
+  document.getElementById("formAgregarTasa")?.addEventListener("submit", (e) => {
     e.preventDefault();
     const val = parseFloat(document.getElementById("nuevaTasaInput").value);
     if (isNaN(val) || val < 0) return;
@@ -803,14 +806,14 @@ document.addEventListener("DOMContentLoaded", () => {
     guardarTasas();
   });
 
-  document.getElementById("listaTasasUI").addEventListener("click", (e) => {
+  document.getElementById("listaTasasUI")?.addEventListener("click", (e) => {
     const tasaAttr = e.target.getAttribute("data-del-tasa");
     if (!tasaAttr || tasasInteres.length <= 1) return;
     tasasInteres = tasasInteres.filter((t) => Number(t) !== Number(tasaAttr));
     guardarTasas();
   });
 
-  document.getElementById("formCambiarTasa").addEventListener("submit", async (e) => {
+  document.getElementById("formCambiarTasa")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const id = document.getElementById("cambioTasaPrestamoId").value;
     const nuevaTasa = parseFloat(document.getElementById("selectNuevaTasaPrestamo").value);
@@ -865,10 +868,9 @@ document.addEventListener("DOMContentLoaded", () => {
     cerrarModal("modalCambiarTasa");
   });
 
-  // Pagos
-  document.getElementById("tipoPago").addEventListener("change", autocompletarMontoPago);
+  document.getElementById("tipoPago")?.addEventListener("change", autocompletarMontoPago);
 
-  document.getElementById("formPago").addEventListener("submit", async (e) => {
+  document.getElementById("formPago")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const id = document.getElementById("pagoPrestamoId").value;
     const p = prestamos.find((item) => String(item.id) === String(id));
@@ -933,8 +935,7 @@ document.addEventListener("DOMContentLoaded", () => {
     cerrarModal("modalPago");
   });
 
-  // Acciones por fila
-  document.getElementById("tablaPrestamos").addEventListener("click", async (e) => {
+  document.getElementById("tablaPrestamos")?.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
     const action = btn.getAttribute("data-action");
@@ -1024,8 +1025,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  document.getElementById("buscador").addEventListener("input", renderizar);
-  document.getElementById("filtroEstado").addEventListener("change", renderizar);
+  document.getElementById("buscador")?.addEventListener("input", renderizar);
+  document.getElementById("filtroEstado")?.addEventListener("change", renderizar);
 
   cargarDatos();
 });
