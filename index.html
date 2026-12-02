@@ -69,6 +69,9 @@
         <button type="button" id="btnGestionarRutas" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
           + Gestionar Rutas
         </button>
+        <button type="button" id="btnAdminUsuarios" class="hidden bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+          Administrar Usuarios
+        </button>
       </div>
       <button type="button" id="btnCerrarSesion" class="bg-slate-800 hover:bg-red-600 text-slate-200 hover:text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
         Cerrar sesión
@@ -333,6 +336,17 @@
         </form>
         <div id="listaRutasModal" class="space-y-2 max-h-64 overflow-y-auto"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL ADMINISTRACIÓN DE USUARIOS -->
+  <div id="modalAdminUsuarios" class="fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-2xl rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <h3 class="text-base font-bold text-slate-900">Administración de Usuarios</h3>
+        <button type="button" data-close="modalAdminUsuarios" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
+      </div>
+      <div id="listaUsuariosAdmin" class="p-6 space-y-2.5 max-h-[70vh] overflow-y-auto"></div>
     </div>
   </div>
 
