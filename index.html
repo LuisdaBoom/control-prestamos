@@ -3,301 +3,336 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Control de Préstamos - Supabase SQL</title>
+  <title>Control de Préstamos</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="bg-slate-100 text-slate-800 min-h-screen">
 
-  <!-- Barra superior -->
-  <header class="bg-slate-900 text-white shadow-md sticky top-0 z-30">
-    <div class="max-w-7xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
+  <!-- ENCABEZADO -->
+  <header class="bg-slate-900 text-white shadow">
+    <div class="max-w-7xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-4">
       <div>
         <h1 class="text-xl font-bold tracking-tight">Control de Préstamos</h1>
-        <p id="estadoConexion" class="text-xs text-amber-300">Verificando conexión a Supabase...</p>
+        <p id="estadoConexion" class="text-xs text-amber-300">Verificando conexión...</p>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <button type="button" id="btnAbrirTasas" class="bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold px-3 py-2 rounded-lg transition cursor-pointer">
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" id="btnAbrirTasas" class="bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer">
           Tasas (%)
         </button>
-        <button type="button" id="btnRefrescar" class="bg-slate-700 hover:bg-slate-600 text-xs font-medium px-3 py-2 rounded-lg transition cursor-pointer">
+        <button type="button" id="btnRefrescar" class="bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer">
           Actualizar
         </button>
-        <button type="button" id="btnNuevoPrestamo" class="bg-emerald-600 hover:bg-emerald-500 text-sm font-semibold px-4 py-2 rounded-lg shadow transition cursor-pointer">
+        <button type="button" id="btnNuevoPrestamo" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer">
           + Nuevo Préstamo
         </button>
       </div>
     </div>
   </header>
 
+  <!-- CONTENIDO PRINCIPAL -->
   <main class="max-w-7xl mx-auto px-4 py-6 space-y-6">
 
-    <!-- Tarjetas de resumen -->
+    <!-- KPIs -->
     <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
-        <p class="text-xs font-semibold uppercase text-slate-400">Capital en la Calle</p>
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+        <p class="text-xs font-semibold text-slate-400 uppercase">Capital en la calle</p>
         <p id="kpiCapitalCalle" class="text-2xl font-bold text-slate-900 mt-1">$0</p>
         <p class="text-xs text-slate-500 mt-1">Saldo pendiente por recuperar</p>
       </div>
-      <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
-        <p class="text-xs font-semibold uppercase text-slate-400">Interés Mensual Esperado</p>
-        <p id="kpiInteresMensual" class="text-2xl font-bold text-blue-600 mt-1">$0</p>
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+        <p class="text-xs font-semibold text-slate-400 uppercase">Interés mensual esperado</p>
+        <p id="kpiInteresMensual" class="text-2xl font-bold text-indigo-600 mt-1">$0</p>
         <p class="text-xs text-slate-500 mt-1">Según tasa de cada cliente</p>
       </div>
-      <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
-        <p class="text-xs font-semibold uppercase text-slate-400">Intereses Cobrados</p>
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+        <p class="text-xs font-semibold text-slate-400 uppercase">Intereses cobrados</p>
         <p id="kpiInteresCobrado" class="text-2xl font-bold text-emerald-600 mt-1">$0</p>
         <p class="text-xs text-slate-500 mt-1">Total intereses registrados</p>
       </div>
-      <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
-        <p class="text-xs font-semibold uppercase text-slate-400">Activos / Vencidos</p>
+      <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-200">
+        <p class="text-xs font-semibold text-slate-400 uppercase">Activos / Vencidos</p>
         <p id="kpiConteo" class="text-2xl font-bold text-amber-600 mt-1">0 / 0</p>
         <p class="text-xs text-slate-500 mt-1">Activos vs. fecha vencida</p>
       </div>
     </section>
 
-    <!-- Buscador y filtro -->
-    <section class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 flex flex-col sm:flex-row gap-3 justify-between">
-      <input
-        type="text"
-        id="buscador"
-        placeholder="Buscar por nombre, cédula, teléfono o dirección..."
-        class="w-full sm:w-96 px-4 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-      />
-      <select id="filtroEstado" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+    <!-- BARRA DE USUARIO Y RUTAS -->
+    <section id="barraRutasUsuario" class="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white px-4 py-3 rounded-xl border border-slate-800">
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="badgeUsuario" class="text-xs font-semibold bg-blue-600/20 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-lg">
+          Sin sesión
+        </span>
+        <label for="filtroRuta" class="text-xs text-slate-300 ml-1">Ruta:</label>
+        <select id="filtroRuta" class="bg-slate-800 text-white border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none">
+          <option value="TODAS">Todas las rutas</option>
+        </select>
+        <button type="button" id="btnGestionarRutas" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+          + Gestionar Rutas
+        </button>
+      </div>
+      <button type="button" id="btnCerrarSesion" class="bg-slate-800 hover:bg-red-600 text-slate-200 hover:text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
+        Cerrar sesión
+      </button>
+    </section>
+
+    <!-- BUSCADOR Y FILTRO -->
+    <section class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-col sm:flex-row gap-3 justify-between">
+      <input type="text" id="buscador" placeholder="Buscar por nombre, cédula, teléfono o dirección..." class="w-full sm:max-w-md border border-slate-300 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+      <select id="filtroEstado" class="border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
         <option value="TODOS">Todos los préstamos</option>
-        <option value="ACTIVO">Solo Activos</option>
-        <option value="VENCIDO">Solo Vencidos</option>
-        <option value="PAGADO">Pagados / Liquidados</option>
+        <option value="ACTIVO">Activos</option>
+        <option value="VENCIDO">Vencidos</option>
+        <option value="PAGADO">Pagados</option>
       </select>
     </section>
 
-    <!-- Tabla de préstamos -->
-    <section class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+    <!-- TABLA DE PRÉSTAMOS -->
+    <section class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
       <div class="overflow-x-auto">
         <table class="w-full text-left border-collapse">
           <thead>
-            <tr class="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
-              <th class="py-3.5 px-4">Cliente</th>
-              <th class="py-3.5 px-4">Capital Inicial</th>
-              <th class="py-3.5 px-4">Saldo Capital</th>
-              <th class="py-3.5 px-4">Interés Mes</th>
-              <th class="py-3.5 px-4">Próximo Cobro</th>
-              <th class="py-3.5 px-4">Estado</th>
-              <th class="py-3.5 px-4 text-right">Acciones</th>
+            <tr class="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+              <th class="py-3 px-4">Cliente</th>
+              <th class="py-3 px-4">Capital inicial</th>
+              <th class="py-3 px-4">Saldo capital</th>
+              <th class="py-3 px-4">Interés mes</th>
+              <th class="py-3 px-4">Próximo cobro</th>
+              <th class="py-3 px-4">Estado</th>
+              <th class="py-3 px-4 text-right">Acciones</th>
             </tr>
           </thead>
-          <tbody id="tablaPrestamos" class="divide-y divide-slate-200 text-sm"></tbody>
+          <tbody id="tablaPrestamos" class="divide-y divide-slate-100 text-sm"></tbody>
         </table>
       </div>
-      <div id="sinRegistros" class="hidden p-10 text-center text-slate-400">
-        No hay préstamos registrados aún. Haz clic en <strong>+ Nuevo Préstamo</strong> para comenzar.
-      </div>
+      <p id="sinRegistros" class="hidden text-center text-slate-400 text-sm py-8">
+        No hay préstamos registrados para mostrar.
+      </p>
     </section>
 
   </main>
 
-  <!-- MODAL: Nuevo Préstamo -->
-  <div id="modalNuevoPrestamo" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4">
-      <div class="flex justify-between items-center border-b pb-3">
-        <h2 class="text-lg font-bold text-slate-900">Registrar Nuevo Préstamo</h2>
-        <button type="button" data-close="modalNuevoPrestamo" class="text-slate-400 hover:text-slate-700 text-2xl leading-none cursor-pointer">&times;</button>
+  <!-- MODAL AUTENTICACIÓN (LOGIN / REGISTRO) -->
+  <div id="authOverlay" class="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="bg-slate-900 text-white px-6 py-5">
+        <h2 id="authTitulo" class="text-xl font-bold">Iniciar Sesión</h2>
+        <p id="authSubtitulo" class="text-xs text-slate-300 mt-1">Accede a tu cartera de préstamos y rutas en la nube</p>
       </div>
-
-      <form id="formNuevoPrestamo" class="space-y-3">
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Nombre del Cliente *</label>
-            <input type="text" id="clienteNombre" required placeholder="Ej: Juan Pérez" class="w-full px-3 py-2 border rounded-lg text-sm" />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Cédula / Documento</label>
-            <input type="text" id="clienteDocumento" placeholder="Ej: 1065590939" class="w-full px-3 py-2 border rounded-lg text-sm" />
-          </div>
+      <div class="p-6">
+        <div class="flex gap-2 mb-5 bg-slate-100 p-1 rounded-xl">
+          <button type="button" id="tabLogin" class="flex-1 py-2 text-xs font-bold rounded-lg bg-white text-slate-900 shadow cursor-pointer">Ingresar</button>
+          <button type="button" id="tabRegister" class="flex-1 py-2 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer">Crear Cuenta</button>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Celular (WhatsApp) *</label>
-            <input type="tel" id="clienteTelefono" required placeholder="Ej: 3157376290" class="w-full px-3 py-2 border rounded-lg text-sm" />
+        <form id="formAuth" class="space-y-4">
+          <div id="campoNombreAuth" class="hidden">
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Nombre completo o negocio</label>
+            <input type="text" id="authNombre" placeholder="Ej. Inversiones del Valle" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Dirección del Cliente</label>
-            <input type="text" id="clienteDireccion" placeholder="Ej: Cra 12 # 15-40, Barrio Centro" class="w-full px-3 py-2 border rounded-lg text-sm" />
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Correo electrónico</label>
+            <input type="email" id="authEmail" required placeholder="correo@ejemplo.com" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
           </div>
-        </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Contraseña</label>
+            <input type="password" id="authPassword" required minlength="6" placeholder="Mínimo 6 caracteres" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+          </div>
+          <p id="authError" class="text-xs text-red-600 font-medium hidden"></p>
+          <button type="submit" id="btnSubmitAuth" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 rounded-xl text-sm transition cursor-pointer">
+            Entrar al sistema
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Monto Prestado ($) *</label>
-            <input type="number" id="montoPrestamo" required min="1000" step="any" placeholder="500000" class="w-full px-3 py-2 border rounded-lg text-sm" />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Tasa Mensual (%)</label>
-            <select id="tasaInteres" required class="w-full px-3 py-2 border rounded-lg text-sm bg-slate-50 font-semibold"></select>
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Fecha Préstamo *</label>
-            <input type="date" id="fechaPrestamo" required class="w-full px-3 py-2 border rounded-lg text-sm" />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Próximo Cobro *</label>
-            <input type="date" id="fechaProximoCobro" required class="w-full px-3 py-2 border rounded-lg text-sm" />
-          </div>
-          <div class="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900">
-            <span>Interés mensual estimado:</span>
-            <strong id="vistaPreviaInteres" class="block text-base mt-0.5">$0</strong>
-          </div>
-        </div>
-
+  <!-- MODAL NUEVO PRÉSTAMO -->
+  <div id="modalNuevoPrestamo" class="fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <h3 class="text-base font-bold text-slate-900">Registrar Nuevo Préstamo</h3>
+        <button type="button" data-close="modalNuevoPrestamo" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
+      </div>
+      <form id="formNuevoPrestamo" class="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Observaciones / Garantía</label>
-          <input type="text" id="observaciones" placeholder="Ej: Paga los 15 de cada mes" class="w-full px-3 py-2 border rounded-lg text-sm" />
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Nombre del cliente *</label>
+          <input type="text" id="clienteNombre" required class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
         </div>
-
-        <div class="flex justify-end gap-2 pt-3 border-t">
-          <button type="button" data-close="modalNuevoPrestamo" class="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer">Cancelar</button>
-          <button type="submit" class="px-5 py-2 text-sm font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg cursor-pointer">Guardar Préstamo</button>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Cédula / Documento</label>
+            <input type="text" id="clienteDocumento" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Teléfono *</label>
+            <input type="text" id="clienteTelefono" required class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Dirección</label>
+          <input type="text" id="clienteDireccion" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Monto inicial (COP) *</label>
+            <input type="number" id="montoPrestamo" required min="1" step="any" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Tasa de interés mensual *</label>
+            <select id="tasaInteres" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white"></select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Fecha préstamo *</label>
+            <input type="date" id="fechaPrestamo" required class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Próximo cobro *</label>
+            <input type="date" id="fechaProximoCobro" required class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Ruta de cobro</label>
+          <select id="rutaPrestamoSelect" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white"></select>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Observaciones</label>
+          <textarea id="observaciones" rows="2" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm"></textarea>
+        </div>
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 flex justify-between items-center text-xs">
+          <span class="text-slate-600 font-medium">Interés estimado del primer mes:</span>
+          <strong id="vistaPreviaInteres" class="text-blue-600 text-sm">$0</strong>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" data-close="modalNuevoPrestamo" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer">Cancelar</button>
+          <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer">Guardar Préstamo</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- MODAL: Registrar Pago / Abono -->
-  <div id="modalPago" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
-      <div class="flex justify-between items-center border-b pb-3">
-        <h2 class="text-lg font-bold text-slate-900">Registrar Pago / Abono</h2>
-        <button type="button" data-close="modalPago" class="text-slate-400 hover:text-slate-700 text-2xl leading-none cursor-pointer">&times;</button>
+  <!-- MODAL PAGO / ABONO -->
+  <div id="modalPago" class="fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-md rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <h3 class="text-base font-bold text-slate-900">Registrar Pago / Abono</h3>
+        <button type="button" data-close="modalPago" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
       </div>
-
-      <div id="infoClientePago" class="bg-slate-50 p-3 rounded-lg text-xs space-y-1 border"></div>
-
-      <form id="formPago" class="space-y-3">
+      <form id="formPago" class="p-6 space-y-4">
         <input type="hidden" id="pagoPrestamoId" />
-
+        <div id="infoClientePago" class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1"></div>
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Tipo de Movimiento *</label>
-          <select id="tipoPago" class="w-full px-3 py-2 border rounded-lg text-sm bg-white">
-            <option value="INTERES">Pago de Interés Mensual (Mantiene capital y corre 1 mes)</option>
-            <option value="CAPITAL">Abono solo a Capital (Reduce saldo base)</option>
-            <option value="MIXTO">Interés + Abono a Capital (Corre 1 mes y baja saldo)</option>
-            <option value="LIQUIDACION">Liquidación Total (Interés + Todo el Capital)</option>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Tipo de pago</label>
+          <select id="tipoPago" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white">
+            <option value="INTERES">Solo Interés</option>
+            <option value="CAPITAL">Abono a Capital</option>
+            <option value="MIXTO">Interés + Abono a Capital</option>
+            <option value="LIQUIDACION">Liquidación Total</option>
           </select>
         </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Monto Interés ($)</label>
-            <input type="number" id="montoPagoInteres" min="0" step="any" value="0" class="w-full px-3 py-2 border rounded-lg text-sm" />
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Pago Interés (COP)</label>
+            <input type="number" id="montoPagoInteres" min="0" step="any" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Abono a Capital ($)</label>
-            <input type="number" id="montoPagoCapital" min="0" step="any" value="0" class="w-full px-3 py-2 border rounded-lg text-sm" />
-          </div>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Fecha del Pago *</label>
-            <input type="date" id="fechaPago" required class="w-full px-3 py-2 border rounded-lg text-sm" />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Nueva Fecha Próximo Cobro</label>
-            <input type="date" id="nuevaFechaCobro" class="w-full px-3 py-2 border rounded-lg text-sm" />
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Abono Capital (COP)</label>
+            <input type="number" id="montoPagoCapital" min="0" step="any" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
           </div>
         </div>
-
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Fecha de pago *</label>
+            <input type="date" id="fechaPago" required class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1">Próximo cobro</label>
+            <input type="date" id="nuevaFechaCobro" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          </div>
+        </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Nota del pago</label>
-          <input type="text" id="notaPago" placeholder="Ej: Transferencia / Efectivo" class="w-full px-3 py-2 border rounded-lg text-sm" />
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Nota</label>
+          <input type="text" id="notaPago" placeholder="Ej. Pago por Nequi" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
         </div>
-
-        <div class="flex justify-end gap-2 pt-3 border-t">
-          <button type="button" data-close="modalPago" class="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer">Cancelar</button>
-          <button type="submit" class="px-5 py-2 text-sm font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-lg cursor-pointer">Aplicar Pago</button>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" data-close="modalPago" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer">Cancelar</button>
+          <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer">Confirmar Pago</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- MODAL: Historial de Movimientos -->
-  <div id="modalHistorial" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl space-y-4 max-h-[85vh] flex flex-col">
-      <div class="flex justify-between items-center border-b pb-3">
-        <div>
-          <h2 id="tituloHistorial" class="text-lg font-bold text-slate-900">Historial del Préstamo</h2>
-          <p id="subtituloHistorial" class="text-xs text-slate-500"></p>
-        </div>
-        <button type="button" data-close="modalHistorial" class="text-slate-400 hover:text-slate-700 text-2xl leading-none cursor-pointer">&times;</button>
+  <!-- MODAL TASAS -->
+  <div id="modalTasas" class="fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-md rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <h3 class="text-base font-bold text-slate-900">Configurar Tasas Mensuales (%)</h3>
+        <button type="button" data-close="modalTasas" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
       </div>
-
-      <div id="contenidoHistorial" class="overflow-y-auto flex-1 space-y-2 text-sm"></div>
-
-      <div class="flex justify-end pt-3 border-t">
-        <button type="button" data-close="modalHistorial" class="px-4 py-2 text-sm bg-slate-800 text-white rounded-lg cursor-pointer">Cerrar</button>
+      <div class="p-6 space-y-4">
+        <form id="formAgregarTasa" class="flex gap-2">
+          <input type="number" id="nuevaTasaInput" min="0" max="200" step="any" placeholder="Ej. 12" class="flex-1 border border-slate-300 rounded-xl px-3.5 py-2 text-sm" />
+          <button type="submit" class="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-4 py-2 rounded-xl text-xs cursor-pointer">Agregar</button>
+        </form>
+        <div id="listaTasasUI" class="flex flex-wrap gap-2"></div>
       </div>
     </div>
   </div>
 
-  <!-- MODAL: Lista de Tasas -->
-  <div id="modalTasas" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
-      <div class="flex justify-between items-center border-b pb-3">
-        <h2 class="text-lg font-bold text-slate-900">Porcentajes de Interés</h2>
-        <button type="button" data-close="modalTasas" class="text-slate-400 hover:text-slate-700 text-2xl leading-none cursor-pointer">&times;</button>
+  <!-- MODAL CAMBIAR TASA PRÉSTAMO -->
+  <div id="modalCambiarTasa" class="fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-sm rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <h3 class="text-base font-bold text-slate-900">Cambiar Tasa del Préstamo</h3>
+        <button type="button" data-close="modalCambiarTasa" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
       </div>
-
-      <form id="formAgregarTasa" class="flex gap-2">
-        <input
-          type="number"
-          id="nuevaTasaInput"
-          required
-          min="0.1"
-          max="100"
-          step="any"
-          placeholder="Ej: 15 o 12.5"
-          class="flex-1 px-3 py-2 border rounded-lg text-sm"
-        />
-        <button type="submit" class="px-4 py-2 text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg cursor-pointer">
-          Agregar %
-        </button>
-      </form>
-
-      <div id="listaTasasUI" class="flex flex-wrap gap-2 pt-2 max-h-48 overflow-y-auto"></div>
-
-      <div class="flex justify-end pt-3 border-t">
-        <button type="button" data-close="modalTasas" class="px-4 py-2 text-sm bg-slate-800 text-white rounded-lg cursor-pointer">Listo</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: Cambiar Tasa del Préstamo -->
-  <div id="modalCambiarTasa" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4 z-50">
-    <div class="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl space-y-4">
-      <div class="flex justify-between items-center border-b pb-3">
-        <h2 class="text-lg font-bold text-slate-900">Cambiar Tasa del Préstamo</h2>
-        <button type="button" data-close="modalCambiarTasa" class="text-slate-400 hover:text-slate-700 text-2xl leading-none cursor-pointer">&times;</button>
-      </div>
-
-      <p id="infoCambioTasa" class="text-xs text-slate-600"></p>
-
-      <form id="formCambiarTasa" class="space-y-3">
+      <form id="formCambiarTasa" class="p-6 space-y-4">
         <input type="hidden" id="cambioTasaPrestamoId" />
+        <p id="infoCambioTasa" class="text-xs text-slate-600"></p>
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Nuevo porcentaje (%)</label>
-          <select id="selectNuevaTasaPrestamo" required class="w-full px-3 py-2 border rounded-lg text-sm bg-white font-semibold"></select>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Nueva tasa mensual</label>
+          <select id="selectNuevaTasaPrestamo" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white"></select>
         </div>
-        <div class="flex justify-end gap-2 pt-3 border-t">
-          <button type="button" data-close="modalCambiarTasa" class="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer">Cancelar</button>
-          <button type="submit" class="px-4 py-2 text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg cursor-pointer">Actualizar Tasa</button>
+        <div class="flex justify-end gap-2">
+          <button type="button" data-close="modalCambiarTasa" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer">Cancelar</button>
+          <button type="submit" class="px-5 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer">Guardar Tasa</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL HISTORIAL -->
+  <div id="modalHistorial" class="fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-xl rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <div>
+          <h3 id="tituloHistorial" class="text-base font-bold text-slate-900">Historial</h3>
+          <p id="subtituloHistorial" class="text-xs text-slate-500 mt-0.5"></p>
+        </div>
+        <button type="button" data-close="modalHistorial" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
+      </div>
+      <div id="contenidoHistorial" class="p-6 space-y-2.5 max-h-[65vh] overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- MODAL RUTAS -->
+  <div id="modalRutas" class="fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4">
+    <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+      <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <h3 class="text-base font-bold text-slate-900">Mis Rutas de Cobro</h3>
+        <button type="button" data-close="modalRutas" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
+      </div>
+      <div class="p-6 space-y-5">
+        <form id="formNuevaRuta" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input type="text" id="nombreNuevaRuta" required placeholder="Nombre (Ej. Ruta Norte)" class="border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+          <input type="text" id="zonaNuevaRuta" placeholder="Zona / Barrio" class="border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+          <button type="submit" class="bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-lg px-3 py-2 text-xs cursor-pointer">
+            Crear Ruta
+          </button>
+        </form>
+        <div id="listaRutasModal" class="space-y-2 max-h-64 overflow-y-auto"></div>
+      </div>
     </div>
   </div>
 
