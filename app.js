@@ -4,10 +4,16 @@
 const API_BASE_URL = "https://api-prestamos.ldboomaraujo.workers.dev";
 const usaNube = Boolean(API_BASE_URL.trim());
 
+const TOKEN_KEY = "control_prestamos_token_v1";
+const USER_KEY = "control_prestamos_user_v1";
 const LOCAL_PRESTAMOS_KEY = "control_prestamos_cloud_v1";
 const TASAS_KEY = "control_prestamos_tasas_v1";
 const TASAS_POR_DEFECTO = [5, 10, 15, 20, 25, 30];
 
+let authToken = localStorage.getItem(TOKEN_KEY) || "";
+let usuarioActual = JSON.parse(localStorage.getItem(USER_KEY) || "null");
+let rutas = [];
+let rutaSeleccionada = "TODAS";
 let prestamos = [];
 let tasasInteres = JSON.parse(localStorage.getItem(TASAS_KEY) || "null") || [...TASAS_POR_DEFECTO];
 
@@ -66,16 +72,45 @@ const setEstadoConexion = (texto, tipo = "local") => {
       : "text-xs text-amber-300";
 };
 
+const guardarSesion = (token, usuario) => {
+  authToken = token || "";
+  usuarioActual = usuario || null;
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+
+  if (usuario) localStorage.setItem(USER_KEY, JSON.stringify(usuario));
+  else localStorage.removeItem(USER_KEY);
+
+  actualizarUIUsuario();
+};
+
+const cerrarSesion = () => {
+  guardarSesion("", null);
+  rutas = [];
+  prestamos = [];
+  renderizar();
+  mostrarPantallaAuth(true);
+};
+
 const apiRequest = async (path, options = {}) => {
+  const headers = {
+    "Content-Type": "application/json",
+    ...(options.headers || {}),
+  };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
+    headers,
   });
 
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    guardarSesion("", null);
+    mostrarPantallaAuth(true);
+  }
   if (!res.ok || data.ok === false) {
     throw new Error(data.error || `Error HTTP ${res.status}`);
   }
@@ -83,28 +118,355 @@ const apiRequest = async (path, options = {}) => {
 };
 
 // ==========================================
-// 3. CARGA Y GUARDADO DE DATOS (CLOUDFLARE D1 / LOCAL)
+// 3. INTERFAZ DE AUTH Y RUTAS (INYECCIÓN LIMPIA)
+// ==========================================
+const montarControlesAuthYRutas = () => {
+  // 1) Pantalla de Login / Registro superpuesta cuando no hay sesión
+  if (!document.getElementById("authOverlay")) {
+    const overlay = document.createElement("div");
+    overlay.id = "authOverlay";
+    overlay.className =
+      "fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm hidden items-center justify-center p-4";
+    overlay.innerHTML = `
+      <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+        <div class="bg-slate-900 text-white px-6 py-5">
+          <h2 id="authTitulo" class="text-xl font-bold">Iniciar Sesión</h2>
+          <p id="authSubtitulo" class="text-xs text-slate-300 mt-1">Accede a tu cartera de préstamos y rutas en la nube</p>
+        </div>
+        <div class="p-6">
+          <div class="flex gap-2 mb-5 bg-slate-100 p-1 rounded-xl">
+            <button type="button" id="tabLogin" class="flex-1 py-2 text-xs font-bold rounded-lg bg-white text-slate-900 shadow cursor-pointer">Ingresar</button>
+            <button type="button" id="tabRegister" class="flex-1 py-2 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer">Crear Cuenta</button>
+          </div>
+
+          <form id="formAuth" class="space-y-4">
+            <div id="campoNombreAuth" class="hidden">
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Nombre completo o negocio</label>
+              <input type="text" id="authNombre" placeholder="Ej. Inversiones del Valle" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Correo electrónico</label>
+              <input type="email" id="authEmail" required placeholder="correo@ejemplo.com" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1">Contraseña</label>
+              <input type="password" id="authPassword" required minlength="6" placeholder="Mínimo 6 caracteres" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <p id="authError" class="text-xs text-red-600 font-medium hidden"></p>
+            <button type="submit" id="btnSubmitAuth" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 rounded-xl text-sm transition cursor-pointer">
+              Entrar al sistema
+            </button>
+          </form>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    let modoRegistro = false;
+    const setModo = (esRegistro) => {
+      modoRegistro = esRegistro;
+      document.getElementById("campoNombreAuth").classList.toggle("hidden", !esRegistro);
+      document.getElementById("authNombre").required = esRegistro;
+      document.getElementById("authTitulo").textContent = esRegistro ? "Crear Cuenta Nueva" : "Iniciar Sesión";
+      document.getElementById("authSubtitulo").textContent = esRegistro
+        ? "Registra tu cuenta y obtén tu Ruta Principal automáticamente"
+        : "Accede a tu cartera de préstamos y rutas en la nube";
+      document.getElementById("btnSubmitAuth").textContent = esRegistro ? "Registrarme y entrar" : "Entrar al sistema";
+      document.getElementById("authError").classList.add("hidden");
+
+      const tabLogin = document.getElementById("tabLogin");
+      const tabRegister = document.getElementById("tabRegister");
+      if (!esRegistro) {
+        tabLogin.className = "flex-1 py-2 text-xs font-bold rounded-lg bg-white text-slate-900 shadow cursor-pointer";
+        tabRegister.className = "flex-1 py-2 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer";
+      } else {
+        tabRegister.className = "flex-1 py-2 text-xs font-bold rounded-lg bg-white text-slate-900 shadow cursor-pointer";
+        tabLogin.className = "flex-1 py-2 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer";
+      }
+    };
+
+    document.getElementById("tabLogin").addEventListener("click", () => setModo(false));
+    document.getElementById("tabRegister").addEventListener("click", () => setModo(true));
+
+    document.getElementById("formAuth").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("authError");
+      errEl.classList.add("hidden");
+
+      const email = document.getElementById("authEmail").value.trim();
+      const password = document.getElementById("authPassword").value;
+      const nombre = document.getElementById("authNombre").value.trim();
+
+      try {
+        const endpoint = modoRegistro ? "/api/auth/register" : "/api/auth/login";
+        const body = modoRegistro ? { nombre, email, password } : { email, password };
+        const res = await apiRequest(endpoint, {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        guardarSesion(res.token, res.usuario);
+        mostrarPantallaAuth(false);
+        await cargarDatos();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      }
+    });
+  }
+
+  // 2) Barra de usuario + selector y botón de Rutas encima de la tabla/filtros
+  if (!document.getElementById("barraRutasUsuario")) {
+    const buscador = document.getElementById("buscador");
+    const contenedorPadre = buscador ? buscador.closest("div.flex, div.grid, section") || buscador.parentElement : null;
+
+    const barra = document.createElement("div");
+    barra.id = "barraRutasUsuario";
+    barra.className =
+      "flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white px-4 py-3 rounded-xl mb-4 border border-slate-800";
+    barra.innerHTML = `
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="badgeUsuario" class="text-xs font-semibold bg-blue-600/20 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-lg">
+          Sesión activa
+        </span>
+        <label for="filtroRuta" class="text-xs text-slate-300 ml-1">Ruta:</label>
+        <select id="filtroRuta" class="bg-slate-800 text-white border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none">
+          <option value="TODAS">Todas las rutas</option>
+        </select>
+        <button type="button" id="btnGestionarRutas" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
+          + Gestionar Rutas
+        </button>
+      </div>
+      <button type="button" id="btnCerrarSesion" class="bg-slate-800 hover:bg-red-600 text-slate-200 hover:text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
+        Cerrar sesión
+      </button>
+    `;
+
+    if (contenedorPadre && contenedorPadre.parentElement) {
+      contenedorPadre.parentElement.insertBefore(barra, contenedorPadre);
+    } else {
+      document.body.prepend(barra);
+    }
+
+    document.getElementById("filtroRuta").addEventListener("change", async (e) => {
+      rutaSeleccionada = e.target.value;
+      await cargarPrestamos();
+      renderizar();
+    });
+
+    document.getElementById("btnGestionarRutas").addEventListener("click", () => {
+      renderizarModalRutas();
+      abrirModal("modalRutas");
+    });
+
+    document.getElementById("btnCerrarSesion").addEventListener("click", cerrarSesion);
+  }
+
+  // 3) Modal de gestión de rutas
+  if (!document.getElementById("modalRutas")) {
+    const modal = document.createElement("div");
+    modal.id = "modalRutas";
+    modal.className = "fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4";
+    modal.innerHTML = `
+      <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+          <h3 class="text-base font-bold text-slate-900">Mis Rutas de Cobro</h3>
+          <button type="button" data-close="modalRutas" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
+        </div>
+        <div class="p-6 space-y-5">
+          <form id="formNuevaRuta" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input type="text" id="nombreNuevaRuta" required placeholder="Nombre (Ej. Ruta Norte)" class="border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+            <input type="text" id="zonaNuevaRuta" placeholder="Zona / Barrio" class="border border-slate-300 rounded-lg px-3 py-2 text-xs" />
+            <button type="submit" class="bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-lg px-3 py-2 text-xs cursor-pointer">
+              Crear Ruta
+            </button>
+          </form>
+          <div id="listaRutasModal" class="space-y-2 max-h-64 overflow-y-auto"></div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.querySelector("[data-close='modalRutas']").addEventListener("click", () => cerrarModal("modalRutas"));
+
+    document.getElementById("formNuevaRuta").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nombre = document.getElementById("nombreNuevaRuta").value.trim();
+      const zona = document.getElementById("zonaNuevaRuta").value.trim();
+      if (!nombre) return;
+
+      try {
+        await apiRequest("/api/rutas", {
+          method: "POST",
+          body: JSON.stringify({ nombre, zona: zona || null }),
+        });
+        document.getElementById("nombreNuevaRuta").value = "";
+        document.getElementById("zonaNuevaRuta").value = "";
+        await cargarRutas();
+        renderizarModalRutas();
+      } catch (err) {
+        alert("Error creando ruta: " + err.message);
+      }
+    });
+
+    document.getElementById("listaRutasModal").addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-del-ruta]");
+      if (!btn) return;
+      const rutaId = btn.getAttribute("data-del-ruta");
+      if (!confirm("¿Eliminar esta ruta? Los préstamos asociados quedarán sin ruta asignada.")) return;
+      try {
+        await apiRequest(`/api/rutas/${rutaId}`, { method: "DELETE" });
+        if (String(rutaSeleccionada) === String(rutaId)) {
+          rutaSeleccionada = "TODAS";
+        }
+        await cargarRutas();
+        await cargarPrestamos();
+        renderizarModalRutas();
+        renderizar();
+      } catch (err) {
+        alert("Error eliminando ruta: " + err.message);
+      }
+    });
+  }
+
+  // 4) Selector de ruta dentro del formulario de Nuevo Préstamo
+  const formPrestamo = document.getElementById("formNuevoPrestamo");
+  if (formPrestamo && !document.getElementById("rutaPrestamoSelect")) {
+    const divRuta = document.createElement("div");
+    divRuta.innerHTML = `
+      <label class="block text-xs font-semibold text-slate-700 mb-1">Ruta de cobro</label>
+      <select id="rutaPrestamoSelect" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white"></select>
+    `;
+    const btnSubmit = formPrestamo.querySelector("button[type='submit']");
+    if (btnSubmit) {
+      formPrestamo.insertBefore(divRuta, btnSubmit);
+    } else {
+      formPrestamo.appendChild(divRuta);
+    }
+  }
+};
+
+const mostrarPantallaAuth = (mostrar) => {
+  const el = document.getElementById("authOverlay");
+  if (!el) return;
+  el.classList.toggle("hidden", !mostrar);
+  el.classList.toggle("flex", mostrar);
+};
+
+const actualizarUIUsuario = () => {
+  const badge = document.getElementById("badgeUsuario");
+  if (!badge) return;
+  if (usuarioActual) {
+    badge.textContent = `${usuarioActual.nombre} (${usuarioActual.plan || "GRATIS"})`;
+  } else {
+    badge.textContent = "Sin sesión";
+  }
+};
+
+const poblarSelectRutas = () => {
+  const filtro = document.getElementById("filtroRuta");
+  if (filtro) {
+    filtro.innerHTML =
+      `<option value="TODAS">Todas las rutas</option>` +
+      rutas
+        .map(
+          (r) =>
+            `<option value="${r.id}" ${String(r.id) === String(rutaSeleccionada) ? "selected" : ""}>${r.nombre}${r.zona ? ` (${r.zona})` : ""}</option>`
+        )
+        .join("");
+  }
+
+  const selectNuevo = document.getElementById("rutaPrestamoSelect");
+  if (selectNuevo) {
+    const defaultRuta = rutaSeleccionada !== "TODAS" ? rutaSeleccionada : rutas[0]?.id || "";
+    selectNuevo.innerHTML =
+      `<option value="">Sin ruta asignada</option>` +
+      rutas
+        .map(
+          (r) =>
+            `<option value="${r.id}" ${String(r.id) === String(defaultRuta) ? "selected" : ""}>${r.nombre}${r.zona ? ` (${r.zona})` : ""}</option>`
+        )
+        .join("");
+  }
+};
+
+const renderizarModalRutas = () => {
+  const cont = document.getElementById("listaRutasModal");
+  if (!cont) return;
+  if (!rutas.length) {
+    cont.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">Aún no tienes rutas creadas.</p>`;
+    return;
+  }
+  cont.innerHTML = rutas
+    .map(
+      (r) => `
+      <div class="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50">
+        <div>
+          <div class="text-xs font-bold text-slate-900">${r.nombre}</div>
+          <div class="text-[11px] text-slate-500">${r.zona || "Sin zona definida"}</div>
+        </div>
+        <button type="button" data-del-ruta="${r.id}" class="text-xs text-red-600 hover:text-red-800 font-semibold cursor-pointer">
+          Eliminar
+        </button>
+      </div>
+    `
+    )
+    .join("");
+};
+
+// ==========================================
+// 4. CARGA Y GUARDADO DE DATOS (CLOUDFLARE D1 / LOCAL)
 // ==========================================
 const guardarLocal = () => {
   localStorage.setItem(LOCAL_PRESTAMOS_KEY, JSON.stringify(prestamos));
 };
 
-const cargarDatos = async () => {
-  if (usaNube) {
-    setEstadoConexion("Conectando con Cloudflare D1...", "local");
+const cargarRutas = async () => {
+  if (!usaNube || !authToken) return;
+  const data = await apiRequest("/api/rutas");
+  rutas = Array.isArray(data.rutas) ? data.rutas : [];
+  poblarSelectRutas();
+};
 
-    try {
-      const data = await apiRequest("/api/prestamos");
-      prestamos = Array.isArray(data.prestamos) ? data.prestamos : [];
-      guardarLocal();
-      setEstadoConexion("Conectado a Cloudflare D1 (SQLite en la nube)", "online");
-    } catch (err) {
-      console.error(err);
-      setEstadoConexion("Sin conexión a la nube (modo local): " + err.message, "error");
-      prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
-    }
-  } else {
+const cargarPrestamos = async () => {
+  if (!usaNube || !authToken) {
+    prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
+    return;
+  }
+  const query = rutaSeleccionada && rutaSeleccionada !== "TODAS" ? `?ruta_id=${encodeURIComponent(rutaSeleccionada)}` : "";
+  const data = await apiRequest(`/api/prestamos${query}`);
+  prestamos = Array.isArray(data.prestamos) ? data.prestamos : [];
+  guardarLocal();
+};
+
+const cargarDatos = async () => {
+  actualizarUIUsuario();
+
+  if (!usaNube) {
     setEstadoConexion("Modo local activo", "local");
+    prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
+    renderizar();
+    return;
+  }
+
+  if (!authToken) {
+    setEstadoConexion("Inicia sesión para sincronizar con Cloudflare D1", "local");
+    mostrarPantallaAuth(true);
+    renderizar();
+    return;
+  }
+
+  setEstadoConexion("Conectando con Cloudflare D1...", "local");
+
+  try {
+    const meData = await apiRequest("/api/auth/me");
+    guardarSesion(authToken, meData.usuario);
+    mostrarPantallaAuth(false);
+    await cargarRutas();
+    await cargarPrestamos();
+    setEstadoConexion("Conectado a Cloudflare D1 (Multiusuario)", "online");
+  } catch (err) {
+    console.error(err);
+    setEstadoConexion("Sin conexión a la nube (modo local): " + err.message, "error");
     prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
   }
 
@@ -112,7 +474,7 @@ const cargarDatos = async () => {
 };
 
 // ==========================================
-// 4. GESTIÓN DE TASAS DE INTERÉS
+// 5. GESTIÓN DE TASAS DE INTERÉS
 // ==========================================
 const poblarSelectTasas = (selectId, valorSeleccionado) => {
   const select = document.getElementById(selectId);
@@ -160,7 +522,7 @@ const actualizarVistaPrevia = () => {
 };
 
 // ==========================================
-// 5. PAGOS / ABONOS
+// 6. PAGOS / ABONOS
 // ==========================================
 const autocompletarMontoPago = () => {
   const id = document.getElementById("pagoPrestamoId").value;
@@ -196,8 +558,14 @@ const autocompletarMontoPago = () => {
 };
 
 // ==========================================
-// 6. RENDERIZADO DE KPIs Y TABLA
+// 7. RENDERIZADO DE KPIs Y TABLA
 // ==========================================
+const obtenerNombreRuta = (rutaId) => {
+  if (!rutaId) return "Sin ruta";
+  const r = rutas.find((item) => String(item.id) === String(rutaId));
+  return r ? r.nombre : `Ruta #${rutaId}`;
+};
+
 const renderizar = () => {
   const texto = (document.getElementById("buscador").value || "").toLowerCase().trim();
   const filtro = document.getElementById("filtroEstado").value;
@@ -268,6 +636,7 @@ const renderizar = () => {
       const interesMes = saldo * (tasa / 100);
       const estadoUpper = String(p.estado || "").toUpperCase();
       const esVencido = estadoUpper !== "PAGADO" && p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy;
+      const nombreRuta = obtenerNombreRuta(p.ruta_id);
 
       let badge = `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-700">Al día</span>`;
       if (estadoUpper === "PAGADO") {
@@ -281,6 +650,7 @@ const renderizar = () => {
           <td class="py-3.5 px-4">
             <div class="font-semibold text-slate-900">${p.nombre_cliente}</div>
             <div class="text-xs text-slate-500">CC: ${p.documento || "N/A"} • Tel: ${p.telefono}</div>
+            <div class="text-[11px] font-medium text-indigo-600 mt-0.5">Ruta: ${nombreRuta}</div>
             ${p.direccion ? `<div class="text-xs text-slate-400">${p.direccion}</div>` : ""}
           </td>
           <td class="py-3.5 px-4 text-slate-600">${formatoCOP(inicial)}</td>
@@ -306,9 +676,10 @@ const renderizar = () => {
 };
 
 // ==========================================
-// 7. EVENTOS DE LA INTERFAZ
+// 8. EVENTOS DE LA INTERFAZ
 // ==========================================
 document.addEventListener("DOMContentLoaded", () => {
+  montarControlesAuthYRutas();
   poblarSelectTasas("tasaInteres", tasasInteres.includes(20) ? 20 : tasasInteres[0]);
 
   document.querySelectorAll("[data-close]").forEach((btn) => {
@@ -318,10 +689,15 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btnRefrescar").addEventListener("click", cargarDatos);
 
   document.getElementById("btnNuevoPrestamo").addEventListener("click", () => {
+    if (usaNube && !authToken) {
+      mostrarPantallaAuth(true);
+      return;
+    }
     document.getElementById("formNuevoPrestamo").reset();
     const hoy = hoyISO();
     document.getElementById("fechaPrestamo").value = hoy;
     document.getElementById("fechaProximoCobro").value = sumarUnMes(hoy);
+    poblarSelectRutas();
     poblarSelectTasas("tasaInteres", tasasInteres.includes(20) ? 20 : tasasInteres[0]);
     document.getElementById("vistaPreviaInteres").textContent = "$0";
     abrirModal("modalNuevoPrestamo");
@@ -342,8 +718,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const fechaPrestamo = document.getElementById("fechaPrestamo").value;
     const fechaProximoCobro = document.getElementById("fechaProximoCobro").value;
     const obs = document.getElementById("observaciones").value.trim();
+    const rutaSelect = document.getElementById("rutaPrestamoSelect");
+    const rutaId = rutaSelect && rutaSelect.value ? Number(rutaSelect.value) : null;
 
     const payload = {
+      ruta_id: rutaId,
       nombre_cliente: document.getElementById("clienteNombre").value.trim(),
       documento: document.getElementById("clienteDocumento").value.trim() || null,
       telefono: document.getElementById("clienteTelefono").value.trim(),
@@ -357,7 +736,7 @@ document.addEventListener("DOMContentLoaded", () => {
       estado: "ACTIVO",
     };
 
-    if (usaNube) {
+    if (usaNube && authToken) {
       try {
         const resPrestamo = await apiRequest("/api/prestamos", {
           method: "POST",
@@ -382,7 +761,8 @@ document.addEventListener("DOMContentLoaded", () => {
           });
         }
 
-        await cargarDatos();
+        await cargarPrestamos();
+        renderizar();
       } catch (err) {
         alert("Error al guardar préstamo en Cloudflare D1: " + err.message);
         return;
@@ -440,7 +820,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const tasaAnterior = Number(p.tasa_mensual || 0);
     const saldo = Number(p.saldo_capital || 0);
 
-    if (usaNube) {
+    if (usaNube && authToken) {
       try {
         await apiRequest(`/api/prestamos/${p.id}/tasa`, {
           method: "PATCH",
@@ -462,7 +842,8 @@ document.addEventListener("DOMContentLoaded", () => {
           }),
         });
 
-        await cargarDatos();
+        await cargarPrestamos();
+        renderizar();
       } catch (err) {
         alert("Error actualizando tasa: " + err.message);
         return;
@@ -510,7 +891,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const nuevoEstado = nuevoSaldo === 0 ? "PAGADO" : p.estado;
     const proximaFechaFinal = nuevoSaldo === 0 ? p.fecha_proximo_cobro : nuevaFecha || p.fecha_proximo_cobro;
 
-    if (usaNube) {
+    if (usaNube && authToken) {
       try {
         await apiRequest("/api/movimientos", {
           method: "POST",
@@ -527,7 +908,8 @@ document.addEventListener("DOMContentLoaded", () => {
           }),
         });
 
-        await cargarDatos();
+        await cargarPrestamos();
+        renderizar();
       } catch (err) {
         alert("Error aplicando el pago: " + err.message);
         return;
@@ -625,10 +1007,11 @@ document.addEventListener("DOMContentLoaded", () => {
       abrirModal("modalHistorial");
     } else if (action === "eliminar") {
       if (!confirm(`¿Eliminar el préstamo de ${p.nombre_cliente} y su historial?`)) return;
-      if (usaNube) {
+      if (usaNube && authToken) {
         try {
           await apiRequest(`/api/prestamos/${p.id}`, { method: "DELETE" });
-          await cargarDatos();
+          await cargarPrestamos();
+          renderizar();
         } catch (err) {
           alert("Error eliminando préstamo: " + err.message);
           return;
