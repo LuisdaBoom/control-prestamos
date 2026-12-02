@@ -237,6 +237,9 @@ const cargarYRenderizarUsuariosAdmin = async () => {
                 : esObjetivoSuperAdmin
                 ? `<span class="text-[11px] text-amber-600 font-semibold">SUPERADMIN protegido</span>`
                 : `<div class="flex gap-2">
+                    <button type="button" data-pass-user="${u.id}" data-email="${u.email}" class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer">
+                      Clave
+                    </button>
                     <button type="button" data-toggle-user="${u.id}" data-estado="${bloqueado ? "ACTIVO" : "SUSPENDIDO"}" class="text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer ${
                       bloqueado
                         ? "bg-emerald-600 hover:bg-emerald-500 text-white"
@@ -620,6 +623,28 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("listaUsuariosAdmin")?.addEventListener("click", async (e) => {
+    const btnPass = e.target.closest("[data-pass-user]");
+    if (btnPass) {
+      const userId = btnPass.getAttribute("data-pass-user");
+      const emailUser = btnPass.getAttribute("data-email");
+      const nuevaClave = prompt(`Escribe la nueva contraseña temporal para ${emailUser} (mínimo 6 caracteres):`);
+      if (!nuevaClave) return;
+      if (nuevaClave.length < 6) {
+        alert("La contraseña debe tener al menos 6 caracteres.");
+        return;
+      }
+      try {
+        await apiRequest(`/api/admin/usuarios/${userId}/password`, {
+          method: "PATCH",
+          body: JSON.stringify({ password: nuevaClave }),
+        });
+        alert(`Contraseña actualizada para ${emailUser}. Ya puede ingresar con: ${nuevaClave}`);
+      } catch (err) {
+        alert("Error cambiando contraseña: " + err.message);
+      }
+      return;
+    }
+
     const btnToggle = e.target.closest("[data-toggle-user]");
     if (btnToggle) {
       const userId = btnToggle.getAttribute("data-toggle-user");
