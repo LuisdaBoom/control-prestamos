@@ -72,13 +72,22 @@ const setEstadoConexion = (texto, tipo = "local") => {
       : "text-xs text-amber-300";
 };
 
+const esRolAdmin = (usuario) =>
+  Boolean(usuario && (usuario.rol === "SUPERADMIN" || usuario.rol === "ADMIN"));
+
 const actualizarUIUsuario = () => {
   const badge = document.getElementById("badgeUsuario");
-  if (!badge) return;
-  if (usuarioActual) {
-    badge.textContent = `${usuarioActual.nombre} (${usuarioActual.plan || "GRATIS"})`;
-  } else {
-    badge.textContent = "Sin sesión";
+  if (badge) {
+    if (usuarioActual) {
+      badge.textContent = `${usuarioActual.nombre} (${usuarioActual.plan || "GRATIS"})`;
+    } else {
+      badge.textContent = "Sin sesión";
+    }
+  }
+
+  const btnAdmin = document.getElementById("btnAdminUsuarios");
+  if (btnAdmin) {
+    btnAdmin.classList.toggle("hidden", !esRolAdmin(usuarioActual));
   }
 };
 
@@ -187,6 +196,64 @@ const renderizarModalRutas = () => {
     `
     )
     .join("");
+};
+
+// ==========================================
+// 3B. ADMINISTRACIÓN DE USUARIOS
+// ==========================================
+const cargarYRenderizarUsuariosAdmin = async () => {
+  const cont = document.getElementById("listaUsuariosAdmin");
+  if (!cont) return;
+  cont.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">Cargando usuarios...</p>`;
+
+  try {
+    const data = await apiRequest("/api/admin/usuarios");
+    const lista = Array.isArray(data.usuarios) ? data.usuarios : [];
+    if (!lista.length) {
+      cont.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">No hay usuarios registrados.</p>`;
+      return;
+    }
+
+    cont.innerHTML = lista
+      .map((u) => {
+        const esYo = Number(u.id) === Number(usuarioActual?.id);
+        const bloqueado = String(u.estado_cuenta || "ACTIVO").toUpperCase() === "SUSPENDIDO";
+        return `
+          <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50">
+            <div>
+              <div class="text-xs font-bold text-slate-900">
+                ${u.nombre} <span class="text-slate-500 font-normal">(${u.email})</span>
+              </div>
+              <div class="text-[11px] text-slate-500 mt-0.5">
+                Rol: <strong>${u.rol}</strong> • Plan: <strong>${u.plan || "GRATIS"}</strong> • Estado:
+                <span class="${bloqueado ? "text-red-600 font-bold" : "text-emerald-600 font-bold"}">
+                  ${bloqueado ? "SUSPENDIDO" : "ACTIVO"}
+                </span>
+              </div>
+            </div>
+            ${
+              esYo
+                ? `<span class="text-[11px] text-slate-400 font-semibold">Tu cuenta</span>`
+                : `<div class="flex gap-2">
+                    <button type="button" data-toggle-user="${u.id}" data-estado="${bloqueado ? "ACTIVO" : "SUSPENDIDO"}" class="text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer ${
+                      bloqueado
+                        ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                        : "bg-amber-500 hover:bg-amber-400 text-white"
+                    }">
+                      ${bloqueado ? "Desbloquear" : "Bloquear"}
+                    </button>
+                    <button type="button" data-del-user="${u.id}" class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white cursor-pointer">
+                      Eliminar
+                    </button>
+                  </div>`
+            }
+          </div>
+        `;
+      })
+      .join("");
+  } catch (err) {
+    cont.innerHTML = `<p class="text-xs text-red-600 text-center py-4">Error: ${err.message}</p>`;
+  }
 };
 
 // ==========================================
@@ -544,6 +611,41 @@ document.addEventListener("DOMContentLoaded", () => {
     abrirModal("modalRutas");
   });
 
+  document.getElementById("btnAdminUsuarios")?.addEventListener("click", async () => {
+    abrirModal("modalAdminUsuarios");
+    await cargarYRenderizarUsuariosAdmin();
+  });
+
+  document.getElementById("listaUsuariosAdmin")?.addEventListener("click", async (e) => {
+    const btnToggle = e.target.closest("[data-toggle-user]");
+    if (btnToggle) {
+      const userId = btnToggle.getAttribute("data-toggle-user");
+      const estado_cuenta = btnToggle.getAttribute("data-estado");
+      try {
+        await apiRequest(`/api/admin/usuarios/${userId}/estado`, {
+          method: "PATCH",
+          body: JSON.stringify({ estado_cuenta }),
+        });
+        await cargarYRenderizarUsuariosAdmin();
+      } catch (err) {
+        alert("Error cambiando estado: " + err.message);
+      }
+      return;
+    }
+
+    const btnDel = e.target.closest("[data-del-user]");
+    if (btnDel) {
+      const userId = btnDel.getAttribute("data-del-user");
+      if (!confirm("¿Eliminar este usuario y todos sus préstamos, rutas y movimientos?")) return;
+      try {
+        await apiRequest(`/api/admin/usuarios/${userId}`, { method: "DELETE" });
+        await cargarYRenderizarUsuariosAdmin();
+      } catch (err) {
+        alert("Error eliminando usuario: " + err.message);
+      }
+    }
+  });
+
   document.getElementById("btnCerrarSesion")?.addEventListener("click", cerrarSesion);
 
   document.getElementById("formNuevaRuta")?.addEventListener("submit", async (e) => {
@@ -814,117 +916,3 @@ document.addEventListener("DOMContentLoaded", () => {
         alert("Error aplicando el pago: " + err.message);
         return;
       }
-    } else {
-      p.saldo_capital = nuevoSaldo;
-      p.estado = nuevoEstado;
-      p.fecha_proximo_cobro = proximaFechaFinal;
-      p.movimientos.push({
-        fecha_pago: fechaPago,
-        tipo,
-        interes_pagado: pagoInteres,
-        capital_pagado: pagoCapital,
-        saldo_resultante: nuevoSaldo,
-        nota,
-      });
-      guardarLocal();
-      renderizar();
-    }
-
-    cerrarModal("modalPago");
-  });
-
-  document.getElementById("tablaPrestamos")?.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-action]");
-    if (!btn) return;
-    const action = btn.getAttribute("data-action");
-    const id = btn.getAttribute("data-id");
-    const p = prestamos.find((item) => String(item.id) === String(id));
-    if (!p) return;
-
-    const saldo = Number(p.saldo_capital || 0);
-    const tasa = Number(p.tasa_mensual || 0);
-
-    if (action === "pagar") {
-      document.getElementById("pagoPrestamoId").value = p.id;
-      document.getElementById("fechaPago").value = hoyISO();
-      document.getElementById("tipoPago").value = "INTERES";
-      document.getElementById("notaPago").value = "";
-      const interesActual = saldo * (tasa / 100);
-      document.getElementById("infoClientePago").innerHTML = `
-        <div class="flex justify-between"><span>Cliente:</span><strong>${p.nombre_cliente}</strong></div>
-        <div class="flex justify-between"><span>Saldo Capital Actual:</span><strong>${formatoCOP(saldo)}</strong></div>
-        <div class="flex justify-between"><span>Interés del Periodo (${tasa}%):</span><strong class="text-blue-600">${formatoCOP(interesActual)}</strong></div>
-      `;
-      autocompletarMontoPago();
-      abrirModal("modalPago");
-    } else if (action === "tasa") {
-      document.getElementById("cambioTasaPrestamoId").value = p.id;
-      document.getElementById("infoCambioTasa").textContent =
-        `Cliente: ${p.nombre_cliente} • Saldo actual: ${formatoCOP(saldo)} • Tasa actual: ${tasa}%`;
-      poblarSelectTasas("selectNuevaTasaPrestamo", tasa);
-      abrirModal("modalCambiarTasa");
-    } else if (action === "whatsapp") {
-      const tel = String(p.telefono || "").replace(/\D/g, "");
-      const prefijo = tel.length === 10 ? "57" : "";
-      const interes = saldo * (tasa / 100);
-      const mensaje =
-        `Hola ${p.nombre_cliente}, te comparto el resumen de tu préstamo:%0A` +
-        `• Saldo Capital: ${formatoCOP(saldo)}%0A` +
-        `• Interés mensual (${tasa}%): ${formatoCOP(interes)}%0A` +
-        `• Próximo cobro: ${p.fecha_proximo_cobro || "Por confirmar"}%0A` +
-        `Quedo atento. ¡Saludos!`;
-      window.open(`https://wa.me/${prefijo}${tel}?text=${mensaje}`, "_blank");
-    } else if (action === "historial") {
-      document.getElementById("tituloHistorial").textContent = `Historial: ${p.nombre_cliente}`;
-      document.getElementById("subtituloHistorial").textContent =
-        `Inicial: ${formatoCOP(p.monto_inicial)} | Tasa: ${tasa}% | Dir: ${p.direccion || "N/A"} | Obs: ${p.observaciones || "Ninguna"}`;
-
-      const movs = p.movimientos || [];
-      document.getElementById("contenidoHistorial").innerHTML = movs.length
-        ? movs
-            .slice()
-            .reverse()
-            .map(
-              (m) => `
-              <div class="p-3 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:justify-between gap-2">
-                <div>
-                  <span class="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-200 text-slate-700">${m.tipo}</span>
-                  <span class="text-xs text-slate-500 ml-2">${m.fecha_pago || ""}</span>
-                  <p class="text-xs text-slate-600 mt-1">${m.nota || ""}</p>
-                </div>
-                <div class="text-right text-xs space-y-0.5">
-                  ${Number(m.interes_pagado) > 0 ? `<p class="text-emerald-600 font-semibold">Interés: +${formatoCOP(m.interes_pagado)}</p>` : ""}
-                  ${Number(m.capital_pagado) > 0 ? `<p class="text-blue-600 font-semibold">Abono Capital: -${formatoCOP(m.capital_pagado)}</p>` : ""}
-                  <p class="text-slate-700 font-bold">Saldo Capital: ${formatoCOP(m.saldo_resultante)}</p>
-                </div>
-              </div>
-            `
-            )
-            .join("")
-        : `<p class="text-slate-400 text-center py-6">No hay movimientos registrados.</p>`;
-
-      abrirModal("modalHistorial");
-    } else if (action === "eliminar") {
-      if (!confirm(`¿Eliminar el préstamo de ${p.nombre_cliente} y su historial?`)) return;
-      if (usaNube && authToken) {
-        try {
-          await apiRequest(`/api/prestamos/${p.id}`, { method: "DELETE" });
-          await cargarPrestamos();
-          renderizar();
-        } catch (err) {
-          alert("Error eliminando préstamo: " + err.message);
-          return;
-        }
-      } else {
-        prestamos = prestamos.filter((item) => String(item.id) !== String(id));
-        guardarLocal();
-        renderizar();
-      }
-    }
-  });
-
-  document.getElementById("buscador")?.addEventListener("input", renderizar);
-  document.getElementById("filtroEstado")?.addEventListener("change", renderizar);
-
-  cargarDatos();
-});
