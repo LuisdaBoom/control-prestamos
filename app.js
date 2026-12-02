@@ -1,14 +1,8 @@
 // ==========================================
-// 1. CONFIGURACIÓN DE SUPABASE
+// 1. CONFIGURACIÓN DE API (CLOUDFLARE WORKER + D1)
 // ==========================================
-const SUPABASE_URL = "https://kqtbtpxvrsyktwfvxtxq.supabase.co"; // Ej: "https://tu-proyecto.supabase.co"
-const SUPABASE_ANON_KEY = "sb_publishable_vt3sq5h-0KQ7tC2_CJL0Qg_VcE5YA3A"; // Pega aquí tu clave anon / publishable de Supabase
-
-const usaNube = Boolean(SUPABASE_URL.trim() && SUPABASE_ANON_KEY.trim());
-const supabaseClient =
-  usaNube && window.supabase
-    ? window.supabase.createClient(SUPABASE_URL.trim(), SUPABASE_ANON_KEY.trim())
-    : null;
+const API_BASE_URL = "https://api-prestamos.ldboomaraujo.workers.dev";
+const usaNube = Boolean(API_BASE_URL.trim());
 
 const LOCAL_PRESTAMOS_KEY = "control_prestamos_cloud_v1";
 const TASAS_KEY = "control_prestamos_tasas_v1";
@@ -72,53 +66,45 @@ const setEstadoConexion = (texto, tipo = "local") => {
       : "text-xs text-amber-300";
 };
 
+const apiRequest = async (path, options = {}) => {
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Error HTTP ${res.status}`);
+  }
+  return data;
+};
+
 // ==========================================
-// 3. CARGA Y GUARDADO DE DATOS (SUPABASE / LOCAL)
+// 3. CARGA Y GUARDADO DE DATOS (CLOUDFLARE D1 / LOCAL)
 // ==========================================
 const guardarLocal = () => {
   localStorage.setItem(LOCAL_PRESTAMOS_KEY, JSON.stringify(prestamos));
 };
 
 const cargarDatos = async () => {
-  if (usaNube && supabaseClient) {
-    setEstadoConexion("Conectando con Supabase...", "local");
+  if (usaNube) {
+    setEstadoConexion("Conectando con Cloudflare D1...", "local");
 
-    const { data: dataPrestamos, error: errPrestamos } = await supabaseClient
-      .from("prestamos")
-      .select("*")
-      .order("id", { ascending: false });
-
-    if (errPrestamos) {
-      console.error(errPrestamos);
-      setEstadoConexion("Error de conexión con Supabase: " + errPrestamos.message, "error");
+    try {
+      const data = await apiRequest("/api/prestamos");
+      prestamos = Array.isArray(data.prestamos) ? data.prestamos : [];
+      guardarLocal();
+      setEstadoConexion("Conectado a Cloudflare D1 (SQLite en la nube)", "online");
+    } catch (err) {
+      console.error(err);
+      setEstadoConexion("Sin conexión a la nube (modo local): " + err.message, "error");
       prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
-      renderizar();
-      return;
     }
-
-    const { data: dataMovimientos, error: errMov } = await supabaseClient
-      .from("movimientos_prestamo")
-      .select("*")
-      .order("id", { ascending: true });
-
-    if (errMov) {
-      console.error(errMov);
-    }
-
-    const movPorPrestamo = {};
-    (dataMovimientos || []).forEach((m) => {
-      if (!movPorPrestamo[m.prestamo_id]) movPorPrestamo[m.prestamo_id] = [];
-      movPorPrestamo[m.prestamo_id].push(m);
-    });
-
-    prestamos = (dataPrestamos || []).map((p) => ({
-      ...p,
-      movimientos: movPorPrestamo[p.id] || [],
-    }));
-
-    setEstadoConexion("Conectado a Supabase (PostgreSQL en la nube)", "online");
   } else {
-    setEstadoConexion("Modo local activo — pega SUPABASE_URL y SUPABASE_ANON_KEY en app.js", "local");
+    setEstadoConexion("Modo local activo", "local");
     prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
   }
 
@@ -226,12 +212,13 @@ const renderizar = () => {
   prestamos.forEach((p) => {
     const saldo = Number(p.saldo_capital || 0);
     const tasa = Number(p.tasa_mensual || 0);
+    const estadoUpper = String(p.estado || "").toUpperCase();
 
     (p.movimientos || []).forEach((m) => {
       interesCobradoTotal += Number(m.interes_pagado || 0);
     });
 
-    if (p.estado !== "PAGADO") {
+    if (estadoUpper !== "PAGADO") {
       activosCount++;
       capitalCalle += saldo;
       interesMensualTotal += saldo * (tasa / 100);
@@ -247,6 +234,7 @@ const renderizar = () => {
   document.getElementById("kpiConteo").textContent = `${activosCount} / ${vencidosCount}`;
 
   const filtrados = prestamos.filter((p) => {
+    const estadoUpper = String(p.estado || "").toUpperCase();
     const coincideTexto =
       !texto ||
       (p.nombre_cliente && p.nombre_cliente.toLowerCase().includes(texto)) ||
@@ -254,11 +242,11 @@ const renderizar = () => {
       (p.telefono && String(p.telefono).toLowerCase().includes(texto)) ||
       (p.direccion && String(p.direccion).toLowerCase().includes(texto));
 
-    const esVencido = p.estado !== "PAGADO" && p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy;
+    const esVencido = estadoUpper !== "PAGADO" && p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy;
 
-    if (filtro === "ACTIVO") return coincideTexto && p.estado !== "PAGADO";
+    if (filtro === "ACTIVO") return coincideTexto && estadoUpper !== "PAGADO";
     if (filtro === "VENCIDO") return coincideTexto && esVencido;
-    if (filtro === "PAGADO") return coincideTexto && p.estado === "PAGADO";
+    if (filtro === "PAGADO") return coincideTexto && estadoUpper === "PAGADO";
     return coincideTexto;
   });
 
@@ -278,10 +266,11 @@ const renderizar = () => {
       const saldo = Number(p.saldo_capital || 0);
       const tasa = Number(p.tasa_mensual || 0);
       const interesMes = saldo * (tasa / 100);
-      const esVencido = p.estado !== "PAGADO" && p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy;
+      const estadoUpper = String(p.estado || "").toUpperCase();
+      const esVencido = estadoUpper !== "PAGADO" && p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy;
 
       let badge = `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-700">Al día</span>`;
-      if (p.estado === "PAGADO") {
+      if (estadoUpper === "PAGADO") {
         badge = `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-200 text-slate-700">Pagado</span>`;
       } else if (esVencido) {
         badge = `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-red-100 text-red-700">Vencido</span>`;
@@ -297,11 +286,11 @@ const renderizar = () => {
           <td class="py-3.5 px-4 text-slate-600">${formatoCOP(inicial)}</td>
           <td class="py-3.5 px-4 font-bold text-slate-900">${formatoCOP(saldo)}</td>
           <td class="py-3.5 px-4 font-semibold text-blue-600">${formatoCOP(interesMes)} <span class="text-xs text-slate-400">(${tasa}%)</span></td>
-          <td class="py-3.5 px-4 text-slate-700">${p.estado === "PAGADO" ? "—" : p.fecha_proximo_cobro || "—"}</td>
+          <td class="py-3.5 px-4 text-slate-700">${estadoUpper === "PAGADO" ? "—" : p.fecha_proximo_cobro || "—"}</td>
           <td class="py-3.5 px-4">${badge}</td>
           <td class="py-3.5 px-4 text-right space-x-1 whitespace-nowrap">
             ${
-              p.estado !== "PAGADO"
+              estadoUpper !== "PAGADO"
                 ? `<button type="button" data-action="pagar" data-id="${p.id}" class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Abonar</button>
                    <button type="button" data-action="tasa" data-id="${p.id}" class="bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Cambiar %</button>`
                 : ""
@@ -368,27 +357,36 @@ document.addEventListener("DOMContentLoaded", () => {
       estado: "ACTIVO",
     };
 
-    if (usaNube && supabaseClient) {
-      const { data, error } = await supabaseClient.from("prestamos").insert([payload]).select();
-      if (error) {
-        alert("Error al guardar préstamo en Supabase: " + error.message);
+    if (usaNube) {
+      try {
+        const resPrestamo = await apiRequest("/api/prestamos", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+
+        const creado = resPrestamo.prestamo;
+        if (creado && creado.id) {
+          await apiRequest("/api/movimientos", {
+            method: "POST",
+            body: JSON.stringify({
+              prestamo_id: creado.id,
+              fecha_pago: fechaPrestamo,
+              tipo: "DESEMBOLSO",
+              interes_pagado: 0,
+              capital_pagado: 0,
+              saldo_resultante: monto,
+              fecha_proximo_cobro: fechaProximoCobro,
+              estado: "ACTIVO",
+              nota: `Entrega inicial del préstamo (${tasa}% mensual)`,
+            }),
+          });
+        }
+
+        await cargarDatos();
+      } catch (err) {
+        alert("Error al guardar préstamo en Cloudflare D1: " + err.message);
         return;
       }
-      const creado = data && data[0];
-      if (creado) {
-        await supabaseClient.from("movimientos_prestamo").insert([
-          {
-            prestamo_id: creado.id,
-            fecha_pago: fechaPrestamo,
-            tipo: "DESEMBOLSO",
-            interes_pagado: 0,
-            capital_pagado: 0,
-            saldo_resultante: monto,
-            nota: `Entrega inicial del préstamo (${tasa}% mensual)`,
-          },
-        ]);
-      }
-      await cargarDatos();
     } else {
       payload.id = Date.now();
       payload.movimientos = [
@@ -442,29 +440,33 @@ document.addEventListener("DOMContentLoaded", () => {
     const tasaAnterior = Number(p.tasa_mensual || 0);
     const saldo = Number(p.saldo_capital || 0);
 
-    if (usaNube && supabaseClient) {
-      const { error } = await supabaseClient
-        .from("prestamos")
-        .update({ tasa_mensual: nuevaTasa })
-        .eq("id", p.id);
+    if (usaNube) {
+      try {
+        await apiRequest(`/api/prestamos/${p.id}/tasa`, {
+          method: "PATCH",
+          body: JSON.stringify({ tasa_mensual: nuevaTasa }),
+        });
 
-      if (error) {
-        alert("Error actualizando tasa: " + error.message);
+        await apiRequest("/api/movimientos", {
+          method: "POST",
+          body: JSON.stringify({
+            prestamo_id: p.id,
+            fecha_pago: hoyISO(),
+            tipo: "AJUSTE_TASA",
+            interes_pagado: 0,
+            capital_pagado: 0,
+            saldo_resultante: saldo,
+            fecha_proximo_cobro: p.fecha_proximo_cobro,
+            estado: p.estado,
+            nota: `Tasa modificada de ${tasaAnterior}% a ${nuevaTasa}% mensual`,
+          }),
+        });
+
+        await cargarDatos();
+      } catch (err) {
+        alert("Error actualizando tasa: " + err.message);
         return;
       }
-
-      await supabaseClient.from("movimientos_prestamo").insert([
-        {
-          prestamo_id: p.id,
-          fecha_pago: hoyISO(),
-          tipo: "AJUSTE_TASA",
-          interes_pagado: 0,
-          capital_pagado: 0,
-          saldo_resultante: saldo,
-          nota: `Tasa modificada de ${tasaAnterior}% a ${nuevaTasa}% mensual`,
-        },
-      ]);
-      await cargarDatos();
     } else {
       p.tasa_mensual = nuevaTasa;
       p.movimientos.push({
@@ -508,34 +510,28 @@ document.addEventListener("DOMContentLoaded", () => {
     const nuevoEstado = nuevoSaldo === 0 ? "PAGADO" : p.estado;
     const proximaFechaFinal = nuevoSaldo === 0 ? p.fecha_proximo_cobro : nuevaFecha || p.fecha_proximo_cobro;
 
-    if (usaNube && supabaseClient) {
-      const { error } = await supabaseClient
-        .from("prestamos")
-        .update({
-          saldo_capital: nuevoSaldo,
-          estado: nuevoEstado,
-          fecha_proximo_cobro: proximaFechaFinal,
-        })
-        .eq("id", p.id);
+    if (usaNube) {
+      try {
+        await apiRequest("/api/movimientos", {
+          method: "POST",
+          body: JSON.stringify({
+            prestamo_id: p.id,
+            fecha_pago: fechaPago,
+            tipo,
+            interes_pagado: pagoInteres,
+            capital_pagado: pagoCapital,
+            saldo_resultante: nuevoSaldo,
+            fecha_proximo_cobro: proximaFechaFinal,
+            estado: nuevoEstado,
+            nota,
+          }),
+        });
 
-      if (error) {
-        alert("Error aplicando el pago: " + error.message);
+        await cargarDatos();
+      } catch (err) {
+        alert("Error aplicando el pago: " + err.message);
         return;
       }
-
-      await supabaseClient.from("movimientos_prestamo").insert([
-        {
-          prestamo_id: p.id,
-          fecha_pago: fechaPago,
-          tipo,
-          interes_pagado: pagoInteres,
-          capital_pagado: pagoCapital,
-          saldo_resultante: nuevoSaldo,
-          nota,
-        },
-      ]);
-
-      await cargarDatos();
     } else {
       p.saldo_capital = nuevoSaldo;
       p.estado = nuevoEstado;
@@ -629,13 +625,14 @@ document.addEventListener("DOMContentLoaded", () => {
       abrirModal("modalHistorial");
     } else if (action === "eliminar") {
       if (!confirm(`¿Eliminar el préstamo de ${p.nombre_cliente} y su historial?`)) return;
-      if (usaNube && supabaseClient) {
-        const { error } = await supabaseClient.from("prestamos").delete().eq("id", p.id);
-        if (error) {
-          alert("Error eliminando préstamo: " + error.message);
+      if (usaNube) {
+        try {
+          await apiRequest(`/api/prestamos/${p.id}`, { method: "DELETE" });
+          await cargarDatos();
+        } catch (err) {
+          alert("Error eliminando préstamo: " + err.message);
           return;
         }
-        await cargarDatos();
       } else {
         prestamos = prestamos.filter((item) => String(item.id) !== String(id));
         guardarLocal();
