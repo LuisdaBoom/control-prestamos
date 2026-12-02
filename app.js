@@ -1,1032 +1,643 @@
-// ==========================================
-// 1. CONFIGURACIÓN DE API (CLOUDFLARE WORKER + D1)
-// ==========================================
-const API_BASE_URL = "https://api-prestamos.ldboomaraujo.workers.dev";
-const usaNube = Boolean(API_BASE_URL.trim());
-
-const TOKEN_KEY = "control_prestamos_token_v1";
-const USER_KEY = "control_prestamos_user_v1";
-const LOCAL_PRESTAMOS_KEY = "control_prestamos_cloud_v1";
-const TASAS_KEY = "control_prestamos_tasas_v1";
-const TASAS_POR_DEFECTO = [5, 10, 15, 20, 25, 30];
-
-let authToken = localStorage.getItem(TOKEN_KEY) || "";
-let usuarioActual = JSON.parse(localStorage.getItem(USER_KEY) || "null");
-let rutas = [];
-let rutaSeleccionada = "TODAS";
-let prestamos = [];
-let tasasInteres = JSON.parse(localStorage.getItem(TASAS_KEY) || "null") || [...TASAS_POR_DEFECTO];
-
-// ==========================================
-// 2. UTILIDADES DE FORMATO Y FECHAS
-// ==========================================
-const formatoCOP = (valor) =>
-  new Intl.NumberFormat("es-CO", {
-    style: "currency",
-    currency: "COP",
-    maximumFractionDigits: 0,
-  }).format(Number(valor) || 0);
-
-const hoyISO = () => {
-  const hoy = new Date();
-  hoy.setMinutes(hoy.getMinutes() - hoy.getTimezoneOffset());
-  return hoy.toISOString().split("T")[0];
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
-const sumarUnMes = (fechaStr) => {
-  if (!fechaStr) return hoyISO();
-  const [anio, mes, dia] = fechaStr.split("-").map(Number);
-  const fecha = new Date(anio, mes, dia);
-  if (fecha.getMonth() !== mes % 12) {
-    fecha.setDate(0);
-  }
-  const y = fecha.getFullYear();
-  const m = String(fecha.getMonth() + 1).padStart(2, "0");
-  const d = String(fecha.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-};
-
-const abrirModal = (id) => {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.remove("hidden");
-  el.classList.add("flex");
-};
-
-const cerrarModal = (id) => {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.add("hidden");
-  el.classList.remove("flex");
-};
-
-const setEstadoConexion = (texto, tipo = "local") => {
-  const el = document.getElementById("estadoConexion");
-  if (!el) return;
-  el.textContent = texto;
-  el.className =
-    tipo === "online"
-      ? "text-xs text-emerald-400"
-      : tipo === "error"
-      ? "text-xs text-red-400"
-      : "text-xs text-amber-300";
-};
-
-const guardarSesion = (token, usuario) => {
-  authToken = token || "";
-  usuarioActual = usuario || null;
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
-
-  if (usuario) localStorage.setItem(USER_KEY, JSON.stringify(usuario));
-  else localStorage.removeItem(USER_KEY);
-
-  actualizarUIUsuario();
-};
-
-const cerrarSesion = () => {
-  guardarSesion("", null);
-  rutas = [];
-  prestamos = [];
-  renderizar();
-  setEstadoConexion("Sesión cerrada. Inicia sesión para continuar.", "local");
-  mostrarPantallaAuth(true);
-};
-
-const apiRequest = async (path, options = {}, { limpiarEn401 = true } = {}) => {
-  const headers = {
-    "Content-Type": "application/json",
-    ...(options.headers || {}),
-  };
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
-  }
-
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers,
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+    },
   });
+}
 
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && limpiarEn401) {
-    guardarSesion("", null);
-    mostrarPantallaAuth(true);
+function toHex(buffer) {
+  return [...new Uint8Array(buffer)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function fromHex(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   }
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.error || `Error HTTP ${res.status}`);
+  return bytes;
+}
+
+function bytesToBase64Url(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlToBytes(b64) {
+  const norm = b64.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm.length % 4 ? "=".repeat(4 - (norm.length % 4)) : "";
+  const bin = atob(norm + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function base64UrlEncode(str) {
+  return bytesToBase64Url(new TextEncoder().encode(str));
+}
+
+function base64UrlDecode(b64) {
+  return new TextDecoder().decode(base64UrlToBytes(b64));
+}
+
+async function hashPassword(password, saltHex) {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: fromHex(saltHex),
+      iterations: 100000,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+  return toHex(bits);
+}
+
+async function signToken(payload, secret) {
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const body = base64UrlEncode(JSON.stringify(payload));
+  const data = `${header}.${body}`;
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return `${data}.${bytesToBase64Url(new Uint8Array(sig))}`;
+}
+
+async function verifyToken(token, secret) {
+  if (!token || !token.includes(".")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  const data = `${header}.${body}`;
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+
+  const valid = await crypto.subtle.verify(
+    "HMAC",
+    key,
+    base64UrlToBytes(sig),
+    new TextEncoder().encode(data)
+  );
+  if (!valid) return null;
+
+  const payload = JSON.parse(base64UrlDecode(body));
+  if (payload.exp && Date.now() > payload.exp) return null;
+  return payload;
+}
+
+function getSecret(env) {
+  return env.JWT_SECRET || "clave-temporal-cambiala-en-secrets-d1-prestamos-2026";
+}
+
+function verificarSuscripcion(usuario) {
+  if (String(usuario.estado_cuenta || "ACTIVO").toUpperCase() !== "ACTIVO") {
+    return "Tu cuenta está suspendida. Contacta al administrador del sistema.";
   }
-  return data;
-};
-
-// ==========================================
-// 3. INTERFAZ DE AUTH Y RUTAS
-// ==========================================
-const montarControlesAuthYRutas = () => {
-  if (!document.getElementById("authOverlay")) {
-    const overlay = document.createElement("div");
-    overlay.id = "authOverlay";
-    overlay.className =
-      "fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm hidden items-center justify-center p-4";
-    overlay.innerHTML = `
-      <div class="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
-        <div class="bg-slate-900 text-white px-6 py-5">
-          <h2 id="authTitulo" class="text-xl font-bold">Iniciar Sesión</h2>
-          <p id="authSubtitulo" class="text-xs text-slate-300 mt-1">Accede a tu cartera de préstamos y rutas en la nube</p>
-        </div>
-        <div class="p-6">
-          <div class="flex gap-2 mb-5 bg-slate-100 p-1 rounded-xl">
-            <button type="button" id="tabLogin" class="flex-1 py-2 text-xs font-bold rounded-lg bg-white text-slate-900 shadow cursor-pointer">Ingresar</button>
-            <button type="button" id="tabRegister" class="flex-1 py-2 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer">Crear Cuenta</button>
-          </div>
-
-          <form id="formAuth" class="space-y-4">
-            <div id="campoNombreAuth" class="hidden">
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Nombre completo o negocio</label>
-              <input type="text" id="authNombre" placeholder="Ej. Inversiones del Valle" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Correo electrónico</label>
-              <input type="email" id="authEmail" required placeholder="correo@ejemplo.com" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1">Contraseña</label>
-              <input type="password" id="authPassword" required minlength="6" placeholder="Mínimo 6 caracteres" class="w-full border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <p id="authError" class="text-xs text-red-600 font-medium hidden"></p>
-            <button type="submit" id="btnSubmitAuth" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 rounded-xl text-sm transition cursor-pointer">
-              Entrar al sistema
-            </button>
-          </form>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-
-    let modoRegistro = false;
-    const setModo = (esRegistro) => {
-      modoRegistro = esRegistro;
-      document.getElementById("campoNombreAuth").classList.toggle("hidden", !esRegistro);
-      document.getElementById("authNombre").required = esRegistro;
-      document.getElementById("authTitulo").textContent = esRegistro ? "Crear Cuenta Nueva" : "Iniciar Sesión";
-      document.getElementById("authSubtitulo").textContent = esRegistro
-        ? "Registra tu cuenta y obtén tu Ruta Principal automáticamente"
-        : "Accede a tu cartera de préstamos y rutas en la nube";
-      document.getElementById("btnSubmitAuth").textContent = esRegistro ? "Registrarme y entrar" : "Entrar al sistema";
-      document.getElementById("authError").classList.add("hidden");
-
-      const tabLogin = document.getElementById("tabLogin");
-      const tabRegister = document.getElementById("tabRegister");
-      if (!esRegistro) {
-        tabLogin.className = "flex-1 py-2 text-xs font-bold rounded-lg bg-white text-slate-900 shadow cursor-pointer";
-        tabRegister.className = "flex-1 py-2 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer";
-      } else {
-        tabRegister.className = "flex-1 py-2 text-xs font-bold rounded-lg bg-white text-slate-900 shadow cursor-pointer";
-        tabLogin.className = "flex-1 py-2 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer";
-      }
-    };
-
-    document.getElementById("tabLogin").addEventListener("click", () => setModo(false));
-    document.getElementById("tabRegister").addEventListener("click", () => setModo(true));
-
-    document.getElementById("formAuth").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const errEl = document.getElementById("authError");
-      const btnSubmit = document.getElementById("btnSubmitAuth");
-      errEl.classList.add("hidden");
-      btnSubmit.disabled = true;
-
-      const email = document.getElementById("authEmail").value.trim();
-      const password = document.getElementById("authPassword").value;
-      const nombre = document.getElementById("authNombre").value.trim();
-
-      try {
-        const endpoint = modoRegistro ? "/api/auth/register" : "/api/auth/login";
-        const body = modoRegistro ? { nombre, email, password } : { email, password };
-        const res = await apiRequest(endpoint, {
-          method: "POST",
-          body: JSON.stringify(body),
-        }, { limpiarEn401: false });
-
-        if (!res.token || !res.usuario) {
-          throw new Error("El servidor no devolvió un token válido.");
-        }
-
-        guardarSesion(res.token, res.usuario);
-        mostrarPantallaAuth(false);
-        await cargarDatos();
-      } catch (err) {
-        errEl.textContent = err.message || "No se pudo completar la autenticación.";
-        errEl.classList.remove("hidden");
-      } finally {
-        btnSubmit.disabled = false;
-      }
-    });
+  if (usuario.fecha_vencimiento) {
+    const hoy = new Date().toISOString().slice(0, 10);
+    if (String(usuario.fecha_vencimiento) < hoy) {
+      return `Tu suscripción venció el ${usuario.fecha_vencimiento}. Renueva tu plan para continuar.`;
+    }
   }
+  return null;
+}
 
-  if (!document.getElementById("barraRutasUsuario")) {
-    const barra = document.createElement("div");
-    barra.id = "barraRutasUsuario";
-    barra.className =
-      "flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white px-4 py-3 rounded-xl mb-4 border border-slate-800";
-    barra.innerHTML = `
-      <div class="flex flex-wrap items-center gap-2">
-        <span id="badgeUsuario" class="text-xs font-semibold bg-blue-600/20 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-lg">
-          Sin sesión
-        </span>
-        <label for="filtroRuta" class="text-xs text-slate-300 ml-1">Ruta:</label>
-        <select id="filtroRuta" class="bg-slate-800 text-white border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none">
-          <option value="TODAS">Todas las rutas</option>
-        </select>
-        <button type="button" id="btnGestionarRutas" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer">
-          + Gestionar Rutas
-        </button>
-      </div>
-      <button type="button" id="btnCerrarSesion" class="bg-slate-800 hover:bg-red-600 text-slate-200 hover:text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer">
-        Cerrar sesión
-      </button>
-    `;
+async function autenticar(request, env) {
+  const authHeader = request.headers.get("Authorization") || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) return null;
 
-    const tabla = document.getElementById("tablaPrestamos")?.closest("table")?.parentElement;
-    const buscador = document.getElementById("buscador")?.closest("div");
-    const destino = buscador?.parentElement || tabla?.parentElement || document.body;
-    destino.prepend(barra);
+  const payload = await verifyToken(token, getSecret(env));
+  if (!payload || !payload.sub) return null;
 
-    document.getElementById("filtroRuta").addEventListener("change", async (e) => {
-      rutaSeleccionada = e.target.value;
-      await cargarPrestamos();
-      renderizar();
-    });
+  const usuario = await env.DB.prepare(
+    `SELECT id, nombre, email, rol, dueno_id, plan, estado_cuenta,
+            fecha_vencimiento, limite_prestamos, limite_rutas
+     FROM usuarios WHERE id = ?`
+  )
+    .bind(Number(payload.sub))
+    .first();
 
-    document.getElementById("btnGestionarRutas").addEventListener("click", () => {
-      renderizarModalRutas();
-      abrirModal("modalRutas");
-    });
+  if (!usuario) return null;
 
-    document.getElementById("btnCerrarSesion").addEventListener("click", cerrarSesion);
-  }
+  const duenoId =
+    usuario.rol === "COBRADOR" && usuario.dueno_id
+      ? Number(usuario.dueno_id)
+      : Number(usuario.id);
 
-  if (!document.getElementById("modalRutas")) {
-    const modal = document.createElement("div");
-    modal.id = "modalRutas";
-    modal.className = "fixed inset-0 z-40 bg-slate-900/60 hidden items-center justify-center p-4";
-    modal.innerHTML = `
-      <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
-        <div class="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-          <h3 class="text-base font-bold text-slate-900">Mis Rutas de Cobro</h3>
-          <button type="button" data-close="modalRutas" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">&times;</button>
-        </div>
-        <div class="p-6 space-y-5">
-          <form id="formNuevaRuta" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input type="text" id="nombreNuevaRuta" required placeholder="Nombre (Ej. Ruta Norte)" class="border border-slate-300 rounded-lg px-3 py-2 text-xs" />
-            <input type="text" id="zonaNuevaRuta" placeholder="Zona / Barrio" class="border border-slate-300 rounded-lg px-3 py-2 text-xs" />
-            <button type="submit" class="bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-lg px-3 py-2 text-xs cursor-pointer">
-              Crear Ruta
-            </button>
-          </form>
-          <div id="listaRutasModal" class="space-y-2 max-h-64 overflow-y-auto"></div>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(modal);
-
-    modal.querySelector("[data-close='modalRutas']").addEventListener("click", () => cerrarModal("modalRutas"));
-
-    document.getElementById("formNuevaRuta").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const nombre = document.getElementById("nombreNuevaRuta").value.trim();
-      const zona = document.getElementById("zonaNuevaRuta").value.trim();
-      if (!nombre) return;
-
-      try {
-        await apiRequest("/api/rutas", {
-          method: "POST",
-          body: JSON.stringify({ nombre, zona: zona || null }),
-        });
-        document.getElementById("nombreNuevaRuta").value = "";
-        document.getElementById("zonaNuevaRuta").value = "";
-        await cargarRutas();
-        renderizarModalRutas();
-      } catch (err) {
-        alert("Error creando ruta: " + err.message);
-      }
-    });
-
-    document.getElementById("listaRutasModal").addEventListener("click", async (e) => {
-      const btn = e.target.closest("[data-del-ruta]");
-      if (!btn) return;
-      const rutaId = btn.getAttribute("data-del-ruta");
-      if (!confirm("¿Eliminar esta ruta? Los préstamos asociados quedarán sin ruta asignada.")) return;
-      try {
-        await apiRequest(`/api/rutas/${rutaId}`, { method: "DELETE" });
-        if (String(rutaSeleccionada) === String(rutaId)) {
-          rutaSeleccionada = "TODAS";
-        }
-        await cargarRutas();
-        await cargarPrestamos();
-        renderizarModalRutas();
-        renderizar();
-      } catch (err) {
-        alert("Error eliminando ruta: " + err.message);
-      }
-    });
-  }
-
-  const formPrestamo = document.getElementById("formNuevoPrestamo");
-  if (formPrestamo && !document.getElementById("rutaPrestamoSelect")) {
-    const divRuta = document.createElement("div");
-    divRuta.innerHTML = `
-      <label class="block text-xs font-semibold text-slate-700 mb-1">Ruta de cobro</label>
-      <select id="rutaPrestamoSelect" class="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-sm bg-white"></select>
-    `;
-    formPrestamo.appendChild(divRuta);
-  }
-};
-
-const mostrarPantallaAuth = (mostrar) => {
-  const el = document.getElementById("authOverlay");
-  if (!el) return;
-  el.classList.toggle("hidden", !mostrar);
-  el.classList.toggle("flex", mostrar);
-};
-
-const actualizarUIUsuario = () => {
-  const badge = document.getElementById("badgeUsuario");
-  if (!badge) return;
-  if (usuarioActual) {
-    badge.textContent = `${usuarioActual.nombre} (${usuarioActual.plan || "GRATIS"})`;
-  } else {
-    badge.textContent = "Sin sesión";
-  }
-};
-
-const poblarSelectRutas = () => {
-  const filtro = document.getElementById("filtroRuta");
-  if (filtro) {
-    filtro.innerHTML =
-      `<option value="TODAS">Todas las rutas</option>` +
-      rutas
-        .map(
-          (r) =>
-            `<option value="${r.id}" ${String(r.id) === String(rutaSeleccionada) ? "selected" : ""}>${r.nombre}${r.zona ? ` (${r.zona})` : ""}</option>`
+  const dueno =
+    duenoId === Number(usuario.id)
+      ? usuario
+      : await env.DB.prepare(
+          `SELECT id, nombre, email, rol, dueno_id, plan, estado_cuenta,
+                  fecha_vencimiento, limite_prestamos, limite_rutas
+           FROM usuarios WHERE id = ?`
         )
-        .join("");
-  }
+          .bind(duenoId)
+          .first();
 
-  const selectNuevo = document.getElementById("rutaPrestamoSelect");
-  if (selectNuevo) {
-    const defaultRuta = rutaSeleccionada !== "TODAS" ? rutaSeleccionada : rutas[0]?.id || "";
-    selectNuevo.innerHTML =
-      `<option value="">Sin ruta asignada</option>` +
-      rutas
-        .map(
-          (r) =>
-            `<option value="${r.id}" ${String(r.id) === String(defaultRuta) ? "selected" : ""}>${r.nombre}${r.zona ? ` (${r.zona})` : ""}</option>`
+  return { usuario, dueno: dueno || usuario, duenoId };
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
+
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    try {
+      if (request.method === "POST" && path === "/api/auth/register") {
+        const body = await request.json();
+        const nombre = String(body.nombre || "").trim();
+        const email = String(body.email || "").trim().toLowerCase();
+        const password = String(body.password || "");
+
+        if (!nombre || !email || password.length < 6) {
+          return jsonResponse(
+            { ok: false, error: "Completa nombre, correo y contraseña (mínimo 6 caracteres)." },
+            400
+          );
+        }
+
+        const existente = await env.DB.prepare(
+          "SELECT id FROM usuarios WHERE email = ?"
         )
-        .join("");
-  }
-};
+          .bind(email)
+          .first();
 
-const renderizarModalRutas = () => {
-  const cont = document.getElementById("listaRutasModal");
-  if (!cont) return;
-  if (!rutas.length) {
-    cont.innerHTML = `<p class="text-xs text-slate-400 text-center py-4">Aún no tienes rutas creadas.</p>`;
-    return;
-  }
-  cont.innerHTML = rutas
-    .map(
-      (r) => `
-      <div class="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50">
-        <div>
-          <div class="text-xs font-bold text-slate-900">${r.nombre}</div>
-          <div class="text-[11px] text-slate-500">${r.zona || "Sin zona definida"}</div>
-        </div>
-        <button type="button" data-del-ruta="${r.id}" class="text-xs text-red-600 hover:text-red-800 font-semibold cursor-pointer">
-          Eliminar
-        </button>
-      </div>
-    `
-    )
-    .join("");
-};
-
-// ==========================================
-// 4. CARGA Y GUARDADO DE DATOS
-// ==========================================
-const guardarLocal = () => {
-  localStorage.setItem(LOCAL_PRESTAMOS_KEY, JSON.stringify(prestamos));
-};
-
-const cargarRutas = async () => {
-  if (!usaNube || !authToken) return;
-  const data = await apiRequest("/api/rutas");
-  rutas = Array.isArray(data.rutas) ? data.rutas : [];
-  poblarSelectRutas();
-};
-
-const cargarPrestamos = async () => {
-  if (!usaNube || !authToken) {
-    prestamos = [];
-    return;
-  }
-  const query = rutaSeleccionada && rutaSeleccionada !== "TODAS" ? `?ruta_id=${encodeURIComponent(rutaSeleccionada)}` : "";
-  const data = await apiRequest(`/api/prestamos${query}`);
-  prestamos = Array.isArray(data.prestamos) ? data.prestamos : [];
-  guardarLocal();
-};
-
-const cargarDatos = async () => {
-  actualizarUIUsuario();
-
-  if (!usaNube) {
-    setEstadoConexion("Modo local activo", "local");
-    prestamos = JSON.parse(localStorage.getItem(LOCAL_PRESTAMOS_KEY) || "[]");
-    renderizar();
-    return;
-  }
-
-  if (!authToken) {
-    prestamos = [];
-    setEstadoConexion("Inicia sesión para sincronizar con Cloudflare D1", "local");
-    mostrarPantallaAuth(true);
-    renderizar();
-    return;
-  }
-
-  setEstadoConexion("Conectando con Cloudflare D1...", "local");
-
-  try {
-    const meData = await apiRequest("/api/auth/me");
-    guardarSesion(authToken, meData.usuario);
-    mostrarPantallaAuth(false);
-    await cargarRutas();
-    await cargarPrestamos();
-    setEstadoConexion("Conectado a Cloudflare D1 (Multiusuario)", "online");
-  } catch (err) {
-    console.error(err);
-    setEstadoConexion("Sesión expirada o error de conexión: " + err.message, "error");
-  }
-
-  renderizar();
-};
-
-// ==========================================
-// 5. GESTIÓN DE TASAS DE INTERÉS
-// ==========================================
-const poblarSelectTasas = (selectId, valorSeleccionado) => {
-  const select = document.getElementById(selectId);
-  if (!select) return;
-  select.innerHTML = tasasInteres
-    .map(
-      (t) =>
-        `<option value="${t}" ${Number(t) === Number(valorSeleccionado) ? "selected" : ""}>${t}% mensual</option>`
-    )
-    .join("");
-};
-
-const renderizarListaTasasUI = () => {
-  const cont = document.getElementById("listaTasasUI");
-  if (!cont) return;
-  cont.innerHTML = tasasInteres
-    .map(
-      (t) => `
-      <span class="inline-flex items-center gap-2 bg-indigo-50 text-indigo-800 border border-indigo-200 px-3 py-1.5 rounded-full text-xs font-semibold">
-        ${t}%
-        ${
-          tasasInteres.length > 1
-            ? `<button type="button" data-del-tasa="${t}" class="text-red-500 hover:text-red-700 font-bold cursor-pointer">&times;</button>`
-            : ""
-        }
-      </span>
-    `
-    )
-    .join("");
-};
-
-const guardarTasas = () => {
-  tasasInteres = [...new Set(tasasInteres.map(Number))].sort((a, b) => a - b);
-  localStorage.setItem(TASAS_KEY, JSON.stringify(tasasInteres));
-  poblarSelectTasas("tasaInteres", tasasInteres.includes(20) ? 20 : tasasInteres[0]);
-  renderizarListaTasasUI();
-  actualizarVistaPrevia();
-  renderizar();
-};
-
-const actualizarVistaPrevia = () => {
-  const monto = parseFloat(document.getElementById("montoPrestamo")?.value) || 0;
-  const tasa = parseFloat(document.getElementById("tasaInteres")?.value) || 0;
-  const el = document.getElementById("vistaPreviaInteres");
-  if (el) el.textContent = formatoCOP(monto * (tasa / 100));
-};
-
-// ==========================================
-// 6. PAGOS / ABONOS
-// ==========================================
-const autocompletarMontoPago = () => {
-  const id = document.getElementById("pagoPrestamoId")?.value;
-  const p = prestamos.find((item) => String(item.id) === String(id));
-  if (!p) return;
-
-  const tipo = document.getElementById("tipoPago")?.value;
-  const saldo = Number(p.saldo_capital || 0);
-  const tasa = Number(p.tasa_mensual || 0);
-  const interesActual = Math.round(saldo * (tasa / 100));
-
-  const inputInteres = document.getElementById("montoPagoInteres");
-  const inputCapital = document.getElementById("montoPagoCapital");
-  const inputNuevaFecha = document.getElementById("nuevaFechaCobro");
-
-  if (!inputInteres || !inputCapital || !inputNuevaFecha) return;
-
-  if (tipo === "INTERES") {
-    inputInteres.value = interesActual;
-    inputCapital.value = 0;
-    inputNuevaFecha.value = sumarUnMes(p.fecha_proximo_cobro);
-  } else if (tipo === "CAPITAL") {
-    inputInteres.value = 0;
-    inputCapital.value = "";
-    inputNuevaFecha.value = p.fecha_proximo_cobro || hoyISO();
-  } else if (tipo === "MIXTO") {
-    inputInteres.value = interesActual;
-    inputCapital.value = "";
-    inputNuevaFecha.value = sumarUnMes(p.fecha_proximo_cobro);
-  } else if (tipo === "LIQUIDACION") {
-    inputInteres.value = interesActual;
-    inputCapital.value = saldo;
-    inputNuevaFecha.value = "";
-  }
-};
-
-// ==========================================
-// 7. RENDERIZADO DE KPIs Y TABLA
-// ==========================================
-const obtenerNombreRuta = (rutaId) => {
-  if (!rutaId) return "Sin ruta";
-  const r = rutas.find((item) => String(item.id) === String(rutaId));
-  return r ? r.nombre : `Ruta #${rutaId}`;
-};
-
-const renderizar = () => {
-  const texto = (document.getElementById("buscador")?.value || "").toLowerCase().trim();
-  const filtro = document.getElementById("filtroEstado")?.value || "TODOS";
-  const hoy = hoyISO();
-
-  let capitalCalle = 0;
-  let interesMensualTotal = 0;
-  let interesCobradoTotal = 0;
-  let activosCount = 0;
-  let vencidosCount = 0;
-
-  prestamos.forEach((p) => {
-    const saldo = Number(p.saldo_capital || 0);
-    const tasa = Number(p.tasa_mensual || 0);
-    const estadoUpper = String(p.estado || "").toUpperCase();
-
-    (p.movimientos || []).forEach((m) => {
-      interesCobradoTotal += Number(m.interes_pagado || 0);
-    });
-
-    if (estadoUpper !== "PAGADO") {
-      activosCount++;
-      capitalCalle += saldo;
-      interesMensualTotal += saldo * (tasa / 100);
-      if (p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy) {
-        vencidosCount++;
-      }
-    }
-  });
-
-  const elCap = document.getElementById("kpiCapitalCalle");
-  const elIntMes = document.getElementById("kpiInteresMensual");
-  const elIntCob = document.getElementById("kpiInteresCobrado");
-  const elCont = document.getElementById("kpiConteo");
-  if (elCap) elCap.textContent = formatoCOP(capitalCalle);
-  if (elIntMes) elIntMes.textContent = formatoCOP(interesMensualTotal);
-  if (elIntCob) elIntCob.textContent = formatoCOP(interesCobradoTotal);
-  if (elCont) elCont.textContent = `${activosCount} / ${vencidosCount}`;
-
-  const filtrados = prestamos.filter((p) => {
-    const estadoUpper = String(p.estado || "").toUpperCase();
-    const coincideTexto =
-      !texto ||
-      (p.nombre_cliente && p.nombre_cliente.toLowerCase().includes(texto)) ||
-      (p.documento && String(p.documento).toLowerCase().includes(texto)) ||
-      (p.telefono && String(p.telefono).toLowerCase().includes(texto)) ||
-      (p.direccion && String(p.direccion).toLowerCase().includes(texto));
-
-    const esVencido = estadoUpper !== "PAGADO" && p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy;
-
-    if (filtro === "ACTIVO") return coincideTexto && estadoUpper !== "PAGADO";
-    if (filtro === "VENCIDO") return coincideTexto && esVencido;
-    if (filtro === "PAGADO") return coincideTexto && estadoUpper === "PAGADO";
-    return coincideTexto;
-  });
-
-  const tbody = document.getElementById("tablaPrestamos");
-  const sinRegistros = document.getElementById("sinRegistros");
-  if (!tbody) return;
-
-  if (filtrados.length === 0) {
-    tbody.innerHTML = "";
-    if (sinRegistros) sinRegistros.classList.remove("hidden");
-    return;
-  }
-
-  if (sinRegistros) sinRegistros.classList.add("hidden");
-  tbody.innerHTML = filtrados
-    .map((p) => {
-      const inicial = Number(p.monto_inicial || 0);
-      const saldo = Number(p.saldo_capital || 0);
-      const tasa = Number(p.tasa_mensual || 0);
-      const interesMes = saldo * (tasa / 100);
-      const estadoUpper = String(p.estado || "").toUpperCase();
-      const esVencido = estadoUpper !== "PAGADO" && p.fecha_proximo_cobro && p.fecha_proximo_cobro < hoy;
-      const nombreRuta = obtenerNombreRuta(p.ruta_id);
-
-      let badge = `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-700">Al día</span>`;
-      if (estadoUpper === "PAGADO") {
-        badge = `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-200 text-slate-700">Pagado</span>`;
-      } else if (esVencido) {
-        badge = `<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-red-100 text-red-700">Vencido</span>`;
-      }
-
-      return `
-        <tr class="hover:bg-slate-50 transition">
-          <td class="py-3.5 px-4">
-            <div class="font-semibold text-slate-900">${p.nombre_cliente}</div>
-            <div class="text-xs text-slate-500">CC: ${p.documento || "N/A"} • Tel: ${p.telefono}</div>
-            <div class="text-[11px] font-medium text-indigo-600 mt-0.5">Ruta: ${nombreRuta}</div>
-            ${p.direccion ? `<div class="text-xs text-slate-400">${p.direccion}</div>` : ""}
-          </td>
-          <td class="py-3.5 px-4 text-slate-600">${formatoCOP(inicial)}</td>
-          <td class="py-3.5 px-4 font-bold text-slate-900">${formatoCOP(saldo)}</td>
-          <td class="py-3.5 px-4 font-semibold text-blue-600">${formatoCOP(interesMes)} <span class="text-xs text-slate-400">(${tasa}%)</span></td>
-          <td class="py-3.5 px-4 text-slate-700">${estadoUpper === "PAGADO" ? "—" : p.fecha_proximo_cobro || "—"}</td>
-          <td class="py-3.5 px-4">${badge}</td>
-          <td class="py-3.5 px-4 text-right space-x-1 whitespace-nowrap">
-            ${
-              estadoUpper !== "PAGADO"
-                ? `<button type="button" data-action="pagar" data-id="${p.id}" class="bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Abonar</button>
-                   <button type="button" data-action="tasa" data-id="${p.id}" class="bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Cambiar %</button>`
-                : ""
-            }
-            <button type="button" data-action="whatsapp" data-id="${p.id}" class="bg-green-600 hover:bg-green-500 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">WhatsApp</button>
-            <button type="button" data-action="historial" data-id="${p.id}" class="bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer">Historial</button>
-            <button type="button" data-action="eliminar" data-id="${p.id}" class="text-red-500 hover:text-red-700 text-xs px-2 py-1.5 cursor-pointer">Eliminar</button>
-          </td>
-        </tr>
-      `;
-    })
-    .join("");
-};
-
-// ==========================================
-// 8. EVENTOS DE LA INTERFAZ
-// ==========================================
-document.addEventListener("DOMContentLoaded", () => {
-  montarControlesAuthYRutas();
-  poblarSelectTasas("tasaInteres", tasasInteres.includes(20) ? 20 : tasasInteres[0]);
-
-  document.querySelectorAll("[data-close]").forEach((btn) => {
-    btn.addEventListener("click", () => cerrarModal(btn.getAttribute("data-close")));
-  });
-
-  document.getElementById("btnRefrescar")?.addEventListener("click", cargarDatos);
-
-  document.getElementById("btnNuevoPrestamo")?.addEventListener("click", () => {
-    if (usaNube && !authToken) {
-      mostrarPantallaAuth(true);
-      return;
-    }
-    document.getElementById("formNuevoPrestamo").reset();
-    const hoy = hoyISO();
-    document.getElementById("fechaPrestamo").value = hoy;
-    document.getElementById("fechaProximoCobro").value = sumarUnMes(hoy);
-    poblarSelectRutas();
-    poblarSelectTasas("tasaInteres", tasasInteres.includes(20) ? 20 : tasasInteres[0]);
-    document.getElementById("vistaPreviaInteres").textContent = "$0";
-    abrirModal("modalNuevoPrestamo");
-  });
-
-  document.getElementById("fechaPrestamo")?.addEventListener("change", (e) => {
-    document.getElementById("fechaProximoCobro").value = sumarUnMes(e.target.value);
-  });
-
-  document.getElementById("montoPrestamo")?.addEventListener("input", actualizarVistaPrevia);
-  document.getElementById("tasaInteres")?.addEventListener("change", actualizarVistaPrevia);
-
-  document.getElementById("formNuevoPrestamo")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const monto = parseFloat(document.getElementById("montoPrestamo").value);
-    const tasa = parseFloat(document.getElementById("tasaInteres").value);
-    const fechaPrestamo = document.getElementById("fechaPrestamo").value;
-    const fechaProximoCobro = document.getElementById("fechaProximoCobro").value;
-    const obs = document.getElementById("observaciones").value.trim();
-    const rutaSelect = document.getElementById("rutaPrestamoSelect");
-    const rutaId = rutaSelect && rutaSelect.value ? Number(rutaSelect.value) : null;
-
-    const payload = {
-      ruta_id: rutaId,
-      nombre_cliente: document.getElementById("clienteNombre").value.trim(),
-      documento: document.getElementById("clienteDocumento").value.trim() || null,
-      telefono: document.getElementById("clienteTelefono").value.trim(),
-      direccion: document.getElementById("clienteDireccion").value.trim() || null,
-      fecha_prestamo: fechaPrestamo,
-      fecha_proximo_cobro: fechaProximoCobro,
-      monto_inicial: monto,
-      saldo_capital: monto,
-      tasa_mensual: tasa,
-      observaciones: obs || null,
-      estado: "ACTIVO",
-    };
-
-    if (usaNube && authToken) {
-      try {
-        const resPrestamo = await apiRequest("/api/prestamos", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-
-        const creado = resPrestamo.prestamo;
-        if (creado && creado.id) {
-          await apiRequest("/api/movimientos", {
-            method: "POST",
-            body: JSON.stringify({
-              prestamo_id: creado.id,
-              fecha_pago: fechaPrestamo,
-              tipo: "DESEMBOLSO",
-              interes_pagado: 0,
-              capital_pagado: 0,
-              saldo_resultante: monto,
-              fecha_proximo_cobro: fechaProximoCobro,
-              estado: "ACTIVO",
-              nota: `Entrega inicial del préstamo (${tasa}% mensual)`,
-            }),
-          });
+        if (existente) {
+          return jsonResponse(
+            { ok: false, error: "Ya existe una cuenta registrada con ese correo." },
+            409
+          );
         }
 
-        await cargarPrestamos();
-        renderizar();
-      } catch (err) {
-        alert("Error al guardar préstamo en Cloudflare D1: " + err.message);
-        return;
+        const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+        const saltHex = toHex(saltBytes);
+        const passwordHash = await hashPassword(password, saltHex);
+
+        const totalUsuariosRow = await env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM usuarios"
+        ).first();
+        const esPrimero = Number(totalUsuariosRow?.total || 0) === 0;
+        const rol = "ADMIN";
+        const plan = esPrimero ? "PRO" : "GRATIS";
+        const limitePrestamos = esPrimero ? 9999 : 50;
+        const limiteRutas = esPrimero ? 100 : 3;
+
+        const insertRes = await env.DB.prepare(`
+          INSERT INTO usuarios (
+            nombre, email, password_hash, salt, rol,
+            plan, estado_cuenta, limite_prestamos, limite_rutas
+          ) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVO', ?, ?)
+        `)
+          .bind(nombre, email, passwordHash, saltHex, rol, plan, limitePrestamos, limiteRutas)
+          .run();
+
+        const nuevoId = Number(insertRes.meta?.last_row_id);
+
+        await env.DB.prepare(`
+          INSERT INTO rutas (usuario_id, nombre, descripcion, zona, activa)
+          VALUES (?, 'Ruta Principal', 'Ruta inicial creada automáticamente', 'General', 1)
+        `)
+          .bind(nuevoId)
+          .run();
+
+        const usuario = await env.DB.prepare(
+          `SELECT id, nombre, email, rol, dueno_id, plan, estado_cuenta,
+                  fecha_vencimiento, limite_prestamos, limite_rutas
+           FROM usuarios WHERE id = ?`
+        )
+          .bind(nuevoId)
+          .first();
+
+        const token = await signToken(
+          { sub: usuario.id, rol: usuario.rol, exp: Date.now() + 1000 * 60 * 60 * 24 * 7 },
+          getSecret(env)
+        );
+
+        return jsonResponse({ ok: true, token, usuario }, 201);
       }
-    } else {
-      payload.id = Date.now();
-      payload.movimientos = [
-        {
-          fecha_pago: fechaPrestamo,
-          tipo: "DESEMBOLSO",
-          interes_pagado: 0,
-          capital_pagado: 0,
-          saldo_resultante: monto,
-          nota: `Entrega inicial del préstamo (${tasa}% mensual)`,
-        },
-      ];
-      prestamos.unshift(payload);
-      guardarLocal();
-      renderizar();
-    }
 
-    cerrarModal("modalNuevoPrestamo");
-  });
+      if (request.method === "POST" && path === "/api/auth/login") {
+        const body = await request.json();
+        const email = String(body.email || "").trim().toLowerCase();
+        const password = String(body.password || "");
 
-  document.getElementById("btnAbrirTasas")?.addEventListener("click", () => {
-    document.getElementById("nuevaTasaInput").value = "";
-    renderizarListaTasasUI();
-    abrirModal("modalTasas");
-  });
-
-  document.getElementById("formAgregarTasa")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const val = parseFloat(document.getElementById("nuevaTasaInput").value);
-    if (isNaN(val) || val < 0) return;
-    tasasInteres.push(val);
-    document.getElementById("nuevaTasaInput").value = "";
-    guardarTasas();
-  });
-
-  document.getElementById("listaTasasUI")?.addEventListener("click", (e) => {
-    const tasaAttr = e.target.getAttribute("data-del-tasa");
-    if (!tasaAttr || tasasInteres.length <= 1) return;
-    tasasInteres = tasasInteres.filter((t) => Number(t) !== Number(tasaAttr));
-    guardarTasas();
-  });
-
-  document.getElementById("formCambiarTasa")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const id = document.getElementById("cambioTasaPrestamoId").value;
-    const nuevaTasa = parseFloat(document.getElementById("selectNuevaTasaPrestamo").value);
-    const p = prestamos.find((item) => String(item.id) === String(id));
-    if (!p || isNaN(nuevaTasa)) return;
-
-    const tasaAnterior = Number(p.tasa_mensual || 0);
-    const saldo = Number(p.saldo_capital || 0);
-
-    if (usaNube && authToken) {
-      try {
-        await apiRequest(`/api/prestamos/${p.id}/tasa`, {
-          method: "PATCH",
-          body: JSON.stringify({ tasa_mensual: nuevaTasa }),
-        });
-
-        await apiRequest("/api/movimientos", {
-          method: "POST",
-          body: JSON.stringify({
-            prestamo_id: p.id,
-            fecha_pago: hoyISO(),
-            tipo: "AJUSTE_TASA",
-            interes_pagado: 0,
-            capital_pagado: 0,
-            saldo_resultante: saldo,
-            fecha_proximo_cobro: p.fecha_proximo_cobro,
-            estado: p.estado,
-            nota: `Tasa modificada de ${tasaAnterior}% a ${nuevaTasa}% mensual`,
-          }),
-        });
-
-        await cargarPrestamos();
-        renderizar();
-      } catch (err) {
-        alert("Error actualizando tasa: " + err.message);
-        return;
-      }
-    } else {
-      p.tasa_mensual = nuevaTasa;
-      p.movimientos.push({
-        fecha_pago: hoyISO(),
-        tipo: "AJUSTE_TASA",
-        interes_pagado: 0,
-        capital_pagado: 0,
-        saldo_resultante: saldo,
-        nota: `Tasa modificada de ${tasaAnterior}% a ${nuevaTasa}% mensual`,
-      });
-      guardarLocal();
-      renderizar();
-    }
-
-    cerrarModal("modalCambiarTasa");
-  });
-
-  document.getElementById("tipoPago")?.addEventListener("change", autocompletarMontoPago);
-
-  document.getElementById("formPago")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const id = document.getElementById("pagoPrestamoId").value;
-    const p = prestamos.find((item) => String(item.id) === String(id));
-    if (!p) return;
-
-    const saldoActual = Number(p.saldo_capital || 0);
-    const tipo = document.getElementById("tipoPago").value;
-    const pagoInteres = parseFloat(document.getElementById("montoPagoInteres").value) || 0;
-    const pagoCapital = parseFloat(document.getElementById("montoPagoCapital").value) || 0;
-    const fechaPago = document.getElementById("fechaPago").value;
-    const nuevaFecha = document.getElementById("nuevaFechaCobro").value;
-    const nota = document.getElementById("notaPago").value.trim() || "Pago registrado";
-
-    if (pagoCapital > saldoActual) {
-      alert("El abono a capital no puede ser mayor al saldo capital actual.");
-      return;
-    }
-
-    const nuevoSaldo = Math.max(0, saldoActual - pagoCapital);
-    const nuevoEstado = nuevoSaldo === 0 ? "PAGADO" : p.estado;
-    const proximaFechaFinal = nuevoSaldo === 0 ? p.fecha_proximo_cobro : nuevaFecha || p.fecha_proximo_cobro;
-
-    if (usaNube && authToken) {
-      try {
-        await apiRequest("/api/movimientos", {
-          method: "POST",
-          body: JSON.stringify({
-            prestamo_id: p.id,
-            fecha_pago: fechaPago,
-            tipo,
-            interes_pagado: pagoInteres,
-            capital_pagado: pagoCapital,
-            saldo_resultante: nuevoSaldo,
-            fecha_proximo_cobro: proximaFechaFinal,
-            estado: nuevoEstado,
-            nota,
-          }),
-        });
-
-        await cargarPrestamos();
-        renderizar();
-      } catch (err) {
-        alert("Error aplicando el pago: " + err.message);
-        return;
-      }
-    } else {
-      p.saldo_capital = nuevoSaldo;
-      p.estado = nuevoEstado;
-      p.fecha_proximo_cobro = proximaFechaFinal;
-      p.movimientos.push({
-        fecha_pago: fechaPago,
-        tipo,
-        interes_pagado: pagoInteres,
-        capital_pagado: pagoCapital,
-        saldo_resultante: nuevoSaldo,
-        nota,
-      });
-      guardarLocal();
-      renderizar();
-    }
-
-    cerrarModal("modalPago");
-  });
-
-  document.getElementById("tablaPrestamos")?.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-action]");
-    if (!btn) return;
-    const action = btn.getAttribute("data-action");
-    const id = btn.getAttribute("data-id");
-    const p = prestamos.find((item) => String(item.id) === String(id));
-    if (!p) return;
-
-    const saldo = Number(p.saldo_capital || 0);
-    const tasa = Number(p.tasa_mensual || 0);
-
-    if (action === "pagar") {
-      document.getElementById("pagoPrestamoId").value = p.id;
-      document.getElementById("fechaPago").value = hoyISO();
-      document.getElementById("tipoPago").value = "INTERES";
-      document.getElementById("notaPago").value = "";
-      const interesActual = saldo * (tasa / 100);
-      document.getElementById("infoClientePago").innerHTML = `
-        <div class="flex justify-between"><span>Cliente:</span><strong>${p.nombre_cliente}</strong></div>
-        <div class="flex justify-between"><span>Saldo Capital Actual:</span><strong>${formatoCOP(saldo)}</strong></div>
-        <div class="flex justify-between"><span>Interés del Periodo (${tasa}%):</span><strong class="text-blue-600">${formatoCOP(interesActual)}</strong></div>
-      `;
-      autocompletarMontoPago();
-      abrirModal("modalPago");
-    } else if (action === "tasa") {
-      document.getElementById("cambioTasaPrestamoId").value = p.id;
-      document.getElementById("infoCambioTasa").textContent =
-        `Cliente: ${p.nombre_cliente} • Saldo actual: ${formatoCOP(saldo)} • Tasa actual: ${tasa}%`;
-      poblarSelectTasas("selectNuevaTasaPrestamo", tasa);
-      abrirModal("modalCambiarTasa");
-    } else if (action === "whatsapp") {
-      const tel = String(p.telefono || "").replace(/\D/g, "");
-      const prefijo = tel.length === 10 ? "57" : "";
-      const interes = saldo * (tasa / 100);
-      const mensaje =
-        `Hola ${p.nombre_cliente}, te comparto el resumen de tu préstamo:%0A` +
-        `• Saldo Capital: ${formatoCOP(saldo)}%0A` +
-        `• Interés mensual (${tasa}%): ${formatoCOP(interes)}%0A` +
-        `• Próximo cobro: ${p.fecha_proximo_cobro || "Por confirmar"}%0A` +
-        `Quedo atento. ¡Saludos!`;
-      window.open(`https://wa.me/${prefijo}${tel}?text=${mensaje}`, "_blank");
-    } else if (action === "historial") {
-      document.getElementById("tituloHistorial").textContent = `Historial: ${p.nombre_cliente}`;
-      document.getElementById("subtituloHistorial").textContent =
-        `Inicial: ${formatoCOP(p.monto_inicial)} | Tasa: ${tasa}% | Dir: ${p.direccion || "N/A"} | Obs: ${p.observaciones || "Ninguna"}`;
-
-      const movs = p.movimientos || [];
-      document.getElementById("contenidoHistorial").innerHTML = movs.length
-        ? movs
-            .slice()
-            .reverse()
-            .map(
-              (m) => `
-              <div class="p-3 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:justify-between gap-2">
-                <div>
-                  <span class="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-200 text-slate-700">${m.tipo}</span>
-                  <span class="text-xs text-slate-500 ml-2">${m.fecha_pago || ""}</span>
-                  <p class="text-xs text-slate-600 mt-1">${m.nota || ""}</p>
-                </div>
-                <div class="text-right text-xs space-y-0.5">
-                  ${Number(m.interes_pagado) > 0 ? `<p class="text-emerald-600 font-semibold">Interés: +${formatoCOP(m.interes_pagado)}</p>` : ""}
-                  ${Number(m.capital_pagado) > 0 ? `<p class="text-blue-600 font-semibold">Abono Capital: -${formatoCOP(m.capital_pagado)}</p>` : ""}
-                  <p class="text-slate-700 font-bold">Saldo Capital: ${formatoCOP(m.saldo_resultante)}</p>
-                </div>
-              </div>
-            `
-            )
-            .join("")
-        : `<p class="text-slate-400 text-center py-6">No hay movimientos registrados.</p>`;
-
-      abrirModal("modalHistorial");
-    } else if (action === "eliminar") {
-      if (!confirm(`¿Eliminar el préstamo de ${p.nombre_cliente} y su historial?`)) return;
-      if (usaNube && authToken) {
-        try {
-          await apiRequest(`/api/prestamos/${p.id}`, { method: "DELETE" });
-          await cargarPrestamos();
-          renderizar();
-        } catch (err) {
-          alert("Error eliminando préstamo: " + err.message);
-          return;
+        if (!email || !password) {
+          return jsonResponse(
+            { ok: false, error: "Ingresa tu correo y contraseña." },
+            400
+          );
         }
-      } else {
-        prestamos = prestamos.filter((item) => String(item.id) !== String(id));
-        guardarLocal();
-        renderizar();
+
+        const usuario = await env.DB.prepare(
+          "SELECT * FROM usuarios WHERE email = ?"
+        )
+          .bind(email)
+          .first();
+
+        if (!usuario) {
+          return jsonResponse(
+            { ok: false, error: "Correo o contraseña incorrectos." },
+            401
+          );
+        }
+
+        const computedHash = await hashPassword(password, usuario.salt);
+        if (computedHash !== usuario.password_hash) {
+          return jsonResponse(
+            { ok: false, error: "Correo o contraseña incorrectos." },
+            401
+          );
+        }
+
+        const errorSub = verificarSuscripcion(usuario);
+        if (errorSub) {
+          return jsonResponse({ ok: false, error: errorSub }, 403);
+        }
+
+        const token = await signToken(
+          { sub: usuario.id, rol: usuario.rol, exp: Date.now() + 1000 * 60 * 60 * 24 * 7 },
+          getSecret(env)
+        );
+
+        const usuarioLimpio = {
+          id: usuario.id,
+          nombre: usuario.nombre,
+          email: usuario.email,
+          rol: usuario.rol,
+          dueno_id: usuario.dueno_id,
+          plan: usuario.plan,
+          estado_cuenta: usuario.estado_cuenta,
+          fecha_vencimiento: usuario.fecha_vencimiento,
+          limite_prestamos: usuario.limite_prestamos,
+          limite_rutas: usuario.limite_rutas,
+        };
+
+        return jsonResponse({ ok: true, token, usuario: usuarioLimpio });
       }
+
+      const auth = await autenticar(request, env);
+      if (!auth) {
+        return jsonResponse(
+          { ok: false, error: "No autorizado. Inicia sesión para continuar." },
+          401
+        );
+      }
+
+      const errorSuscripcion = verificarSuscripcion(auth.dueno);
+      if (errorSuscripcion && path !== "/api/auth/me") {
+        return jsonResponse({ ok: false, error: errorSuscripcion }, 403);
+      }
+
+      if (request.method === "GET" && path === "/api/auth/me") {
+        return jsonResponse({ ok: true, usuario: auth.usuario, dueno: auth.dueno });
+      }
+
+      if (request.method === "GET" && path === "/api/rutas") {
+        const res = await env.DB.prepare(
+          "SELECT * FROM rutas WHERE usuario_id = ? ORDER BY id ASC"
+        )
+          .bind(auth.duenoId)
+          .all();
+
+        return jsonResponse({ ok: true, rutas: res.results || [] });
+      }
+
+      if (request.method === "POST" && path === "/api/rutas") {
+        const body = await request.json();
+        const nombre = String(body.nombre || "").trim();
+        const zona = body.zona ? String(body.zona).trim() : null;
+        const descripcion = body.descripcion ? String(body.descripcion).trim() : null;
+
+        if (!nombre) {
+          return jsonResponse({ ok: false, error: "El nombre de la ruta es obligatorio." }, 400);
+        }
+
+        const countRow = await env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM rutas WHERE usuario_id = ?"
+        )
+          .bind(auth.duenoId)
+          .first();
+
+        const limiteRutas = Number(auth.dueno.limite_rutas || 3);
+        if (Number(countRow?.total || 0) >= limiteRutas) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: `Has alcanzado el límite de rutas de tu plan (${limiteRutas}).`,
+            },
+            403
+          );
+        }
+
+        const ins = await env.DB.prepare(`
+          INSERT INTO rutas (usuario_id, nombre, zona, descripcion, activa)
+          VALUES (?, ?, ?, ?, 1)
+        `)
+          .bind(auth.duenoId, nombre, zona, descripcion)
+          .run();
+
+        const creada = await env.DB.prepare("SELECT * FROM rutas WHERE id = ?")
+          .bind(Number(ins.meta?.last_row_id))
+          .first();
+
+        return jsonResponse({ ok: true, ruta: creada }, 201);
+      }
+
+      const rutaDelMatch = path.match(/^\/api\/rutas\/(\d+)$/);
+      if (request.method === "DELETE" && rutaDelMatch) {
+        const rutaId = Number(rutaDelMatch[1]);
+        const ruta = await env.DB.prepare(
+          "SELECT id FROM rutas WHERE id = ? AND usuario_id = ?"
+        )
+          .bind(rutaId, auth.duenoId)
+          .first();
+
+        if (!ruta) {
+          return jsonResponse({ ok: false, error: "Ruta no encontrada." }, 404);
+        }
+
+        await env.DB.prepare(
+          "UPDATE prestamos SET ruta_id = NULL WHERE ruta_id = ? AND usuario_id = ?"
+        )
+          .bind(rutaId, auth.duenoId)
+          .run();
+
+        await env.DB.prepare("DELETE FROM rutas WHERE id = ? AND usuario_id = ?")
+          .bind(rutaId, auth.duenoId)
+          .run();
+
+        return jsonResponse({ ok: true, deleted_id: rutaId });
+      }
+
+      if (request.method === "GET" && path === "/api/prestamos") {
+        const rutaFiltro = url.searchParams.get("ruta_id");
+
+        let prestamosRes;
+        if (rutaFiltro && rutaFiltro !== "TODAS") {
+          prestamosRes = await env.DB.prepare(
+            "SELECT * FROM prestamos WHERE usuario_id = ? AND ruta_id = ? ORDER BY id DESC"
+          )
+            .bind(auth.duenoId, Number(rutaFiltro))
+            .all();
+        } else {
+          prestamosRes = await env.DB.prepare(
+            "SELECT * FROM prestamos WHERE usuario_id = ? ORDER BY id DESC"
+          )
+            .bind(auth.duenoId)
+            .all();
+        }
+
+        const listaPrestamos = prestamosRes.results || [];
+        if (listaPrestamos.length === 0) {
+          return jsonResponse({ ok: true, prestamos: [] });
+        }
+
+        const ids = listaPrestamos.map((p) => Number(p.id));
+        const placeholders = ids.map(() => "?").join(",");
+        const movimientosRes = await env.DB.prepare(
+          `SELECT * FROM movimientos_prestamo WHERE prestamo_id IN (${placeholders}) ORDER BY id ASC`
+        )
+          .bind(...ids)
+          .all();
+
+        const movPorPrestamo = {};
+        for (const mov of movimientosRes.results || []) {
+          if (!movPorPrestamo[mov.prestamo_id]) {
+            movPorPrestamo[mov.prestamo_id] = [];
+          }
+          movPorPrestamo[mov.prestamo_id].push(mov);
+        }
+
+        const data = listaPrestamos.map((p) => ({
+          ...p,
+          movimientos: movPorPrestamo[p.id] || [],
+        }));
+
+        return jsonResponse({ ok: true, prestamos: data });
+      }
+
+      if (request.method === "POST" && path === "/api/prestamos") {
+        const body = await request.json();
+        const montoInicial = Number(body.monto_inicial ?? body.saldo_capital ?? 0);
+        const saldoCapital = Number(body.saldo_capital ?? montoInicial);
+        const tasaMensual = Number(body.tasa_mensual ?? 0);
+        const rutaId = body.ruta_id ? Number(body.ruta_id) : null;
+
+        if (!body.nombre_cliente || !body.fecha_prestamo) {
+          return jsonResponse(
+            { ok: false, error: "Faltan nombre_cliente o fecha_prestamo" },
+            400
+          );
+        }
+
+        const countRow = await env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM prestamos WHERE usuario_id = ?"
+        )
+          .bind(auth.duenoId)
+          .first();
+
+        const limitePrestamos = Number(auth.dueno.limite_prestamos || 50);
+        if (Number(countRow?.total || 0) >= limitePrestamos) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: `Has alcanzado el límite de préstamos de tu plan (${limitePrestamos}).`,
+            },
+            403
+          );
+        }
+
+        if (rutaId) {
+          const rutaValida = await env.DB.prepare(
+            "SELECT id FROM rutas WHERE id = ? AND usuario_id = ?"
+          )
+            .bind(rutaId, auth.duenoId)
+            .first();
+          if (!rutaValida) {
+            return jsonResponse({ ok: false, error: "La ruta seleccionada no es válida." }, 400);
+          }
+        }
+
+        const result = await env.DB.prepare(`
+          INSERT INTO prestamos (
+            usuario_id, ruta_id, nombre_cliente, documento, telefono, direccion,
+            fecha_prestamo, fecha_proximo_cobro,
+            monto_inicial, saldo_capital, tasa_mensual,
+            observaciones, estado
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+          .bind(
+            auth.duenoId,
+            rutaId,
+            String(body.nombre_cliente).trim(),
+            body.documento ? String(body.documento).trim() : null,
+            body.telefono ? String(body.telefono).trim() : null,
+            body.direccion ? String(body.direccion).trim() : null,
+            String(body.fecha_prestamo),
+            body.fecha_proximo_cobro ? String(body.fecha_proximo_cobro) : null,
+            montoInicial,
+            saldoCapital,
+            tasaMensual,
+            body.observaciones ? String(body.observaciones).trim() : null,
+            body.estado ? String(body.estado) : "ACTIVO"
+          )
+          .run();
+
+        const nuevoId = Number(result.meta?.last_row_id);
+        const creado = await env.DB.prepare(
+          "SELECT * FROM prestamos WHERE id = ? AND usuario_id = ?"
+        )
+          .bind(nuevoId, auth.duenoId)
+          .first();
+
+        return jsonResponse({ ok: true, prestamo: { ...creado, movimientos: [] } }, 201);
+      }
+
+      if (request.method === "POST" && path === "/api/movimientos") {
+        const body = await request.json();
+        const prestamoId = Number(body.prestamo_id);
+        const interesPagado = Number(body.interes_pagado ?? 0);
+        const capitalPagado = Number(body.capital_pagado ?? 0);
+        const fechaPago = body.fecha_pago || new Date().toISOString().slice(0, 10);
+        const tipo = body.tipo || "ABONO";
+        const nota = body.nota ? String(body.nota).trim() : null;
+
+        if (!prestamoId) {
+          return jsonResponse({ ok: false, error: "prestamo_id es requerido" }, 400);
+        }
+
+        const prestamo = await env.DB.prepare(
+          "SELECT * FROM prestamos WHERE id = ? AND usuario_id = ?"
+        )
+          .bind(prestamoId, auth.duenoId)
+          .first();
+
+        if (!prestamo) {
+          return jsonResponse({ ok: false, error: "Préstamo no encontrado" }, 404);
+        }
+
+        const nuevoSaldo = Math.max(0, Number(prestamo.saldo_capital) - capitalPagado);
+        const nuevoEstado =
+          body.estado || (nuevoSaldo <= 0 ? "PAGADO" : prestamo.estado || "ACTIVO");
+        const nuevaFechaCobro =
+          body.fecha_proximo_cobro !== undefined
+            ? body.fecha_proximo_cobro
+            : prestamo.fecha_proximo_cobro;
+
+        await env.DB.prepare(`
+          INSERT INTO movimientos_prestamo (
+            prestamo_id, fecha_pago, tipo,
+            interes_pagado, capital_pagado, saldo_resultante, nota
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `)
+          .bind(
+            prestamoId,
+            String(fechaPago),
+            String(tipo),
+            interesPagado,
+            capitalPagado,
+            nuevoSaldo,
+            nota
+          )
+          .run();
+
+        await env.DB.prepare(`
+          UPDATE prestamos
+          SET saldo_capital = ?, estado = ?, fecha_proximo_cobro = ?
+          WHERE id = ? AND usuario_id = ?
+        `)
+          .bind(nuevoSaldo, nuevoEstado, nuevaFechaCobro, prestamoId, auth.duenoId)
+          .run();
+
+        const actualizado = await env.DB.prepare(
+          "SELECT * FROM prestamos WHERE id = ? AND usuario_id = ?"
+        )
+          .bind(prestamoId, auth.duenoId)
+          .first();
+
+        return jsonResponse({ ok: true, prestamo: actualizado }, 201);
+      }
+
+      const tasaMatch = path.match(/^\/api\/prestamos\/(\d+)\/tasa$/);
+      if (request.method === "PATCH" && tasaMatch) {
+        const id = Number(tasaMatch[1]);
+        const body = await request.json();
+        const tasaMensual = Number(body.tasa_mensual);
+
+        if (Number.isNaN(tasaMensual)) {
+          return jsonResponse({ ok: false, error: "tasa_mensual inválida" }, 400);
+        }
+
+        await env.DB.prepare(
+          "UPDATE prestamos SET tasa_mensual = ? WHERE id = ? AND usuario_id = ?"
+        )
+          .bind(tasaMensual, id, auth.duenoId)
+          .run();
+
+        const actualizado = await env.DB.prepare(
+          "SELECT * FROM prestamos WHERE id = ? AND usuario_id = ?"
+        )
+          .bind(id, auth.duenoId)
+          .first();
+
+        return jsonResponse({ ok: true, prestamo: actualizado });
+      }
+
+      const delMatch = path.match(/^\/api\/prestamos\/(\d+)$/);
+      if (request.method === "DELETE" && delMatch) {
+        const id = Number(delMatch[1]);
+        await env.DB.prepare("DELETE FROM movimientos_prestamo WHERE prestamo_id = ?")
+          .bind(id)
+          .run();
+        await env.DB.prepare("DELETE FROM prestamos WHERE id = ? AND usuario_id = ?")
+          .bind(id, auth.duenoId)
+          .run();
+        return jsonResponse({ ok: true, deleted_id: id });
+      }
+
+      return jsonResponse({ ok: false, error: "Ruta no encontrada" }, 404);
+    } catch (err) {
+      return jsonResponse(
+        { ok: false, error: err.message || "Error interno del servidor" },
+        500
+      );
     }
-  });
-
-  document.getElementById("buscador")?.addEventListener("input", renderizar);
-  document.getElementById("filtroEstado")?.addEventListener("change", renderizar);
-
-  cargarDatos();
-});
+  },
+};
