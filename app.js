@@ -72,8 +72,7 @@ const setEstadoConexion = (texto, tipo = "local") => {
       : "text-xs text-amber-300";
 };
 
-const esRolAdmin = (usuario) =>
-  Boolean(usuario && (usuario.rol === "SUPERADMIN" || usuario.rol === "ADMIN"));
+const esSuperAdmin = (usuario) => Boolean(usuario && usuario.rol === "SUPERADMIN");
 
 const actualizarUIUsuario = () => {
   const badge = document.getElementById("badgeUsuario");
@@ -87,7 +86,7 @@ const actualizarUIUsuario = () => {
 
   const btnAdmin = document.getElementById("btnAdminUsuarios");
   if (btnAdmin) {
-    btnAdmin.classList.toggle("hidden", !esRolAdmin(usuarioActual));
+    btnAdmin.classList.toggle("hidden", !esSuperAdmin(usuarioActual));
   }
 };
 
@@ -217,6 +216,7 @@ const cargarYRenderizarUsuariosAdmin = async () => {
     cont.innerHTML = lista
       .map((u) => {
         const esYo = Number(u.id) === Number(usuarioActual?.id);
+        const esObjetivoSuperAdmin = u.rol === "SUPERADMIN";
         const bloqueado = String(u.estado_cuenta || "ACTIVO").toUpperCase() === "SUSPENDIDO";
         return `
           <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50">
@@ -234,6 +234,8 @@ const cargarYRenderizarUsuariosAdmin = async () => {
             ${
               esYo
                 ? `<span class="text-[11px] text-slate-400 font-semibold">Tu cuenta</span>`
+                : esObjetivoSuperAdmin
+                ? `<span class="text-[11px] text-amber-600 font-semibold">SUPERADMIN protegido</span>`
                 : `<div class="flex gap-2">
                     <button type="button" data-toggle-user="${u.id}" data-estado="${bloqueado ? "ACTIVO" : "SUSPENDIDO"}" class="text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer ${
                       bloqueado
@@ -612,6 +614,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("btnAdminUsuarios")?.addEventListener("click", async () => {
+    if (!esSuperAdmin(usuarioActual)) return;
     abrirModal("modalAdminUsuarios");
     await cargarYRenderizarUsuariosAdmin();
   });
